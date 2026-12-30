@@ -71,7 +71,9 @@ _SearchState = CanonicalState
 class _DemandModel(Protocol):
     """Proveedor interno de duraciones de admisión, llegadas y demanda restante."""
 
-    def arrivals_at(self, severity: Severity, tick: int) -> int: ...
+    def arrivals_at(self, severity: Severity, tick: int) -> int:
+        """Devuelve cuántas llegadas de una Gravedad ocurren en un tick."""
+        ...
 
     def admitted_durations(
         self,
@@ -79,14 +81,18 @@ class _DemandModel(Protocol):
         tick: int,
         waiting_now: int,
         admit_count: int,
-    ) -> tuple[int, ...]: ...
+    ) -> tuple[int, ...]:
+        """Devuelve las duraciones nominales de los Pacientes admitidos en un tick."""
+        ...
 
     def remaining_demands(
         self,
         severity: Severity,
         tick: int,
         waiting_now: int,
-    ) -> tuple[_PatientDemand, ...]: ...
+    ) -> tuple[_PatientDemand, ...]:
+        """Devuelve las demandas pendientes para acotar la heurística admisible."""
+        ...
 
 
 @dataclass(frozen=True)

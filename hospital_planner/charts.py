@@ -145,13 +145,19 @@ def _plot_cost_comparison(
 
     ax.set_xticks(x)
     ax.set_xticklabels(labels)
-    ax.set_ylim(bottom=0.0, top=max(1.0, max_height * 1.22))
+    ax.set_ylim(bottom=0.0, top=max(1.0, max_height * 1.15))
     ax.set_ylabel("Coste acumulado")
     ax.set_title(
-        f"Comparativa de coste total desglosado por política{_profile_suffix(report, profile)}"
+        f"Coste total desglosado por política{_profile_suffix(report, profile)}",
+        fontsize=11,
     )
     ax.grid(axis="y", linestyle="--", alpha=0.4)
-    ax.legend(loc="upper right")
+    ax.legend(
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.14),
+        ncol=2,
+        fontsize=9,
+    )
     return _save_figure(fig, output_path)
 
 
@@ -394,14 +400,18 @@ def plot_gantt(
             hatch=hatch,
             zorder=3,
         )
+        bar_label = (
+            rec.patient_id if duration <= 1 else f"{rec.patient_id} (G{rec.severity})"
+        )
+        bar_fontsize = 6.5 if duration <= 1 else 8
         ax.text(
             rec.start_tick + duration / 2.0,
             y_pos,
-            f"{rec.patient_id} (G{rec.severity})",
+            bar_label,
             ha="center",
             va="center",
             color="white",
-            fontsize=8,
+            fontsize=bar_fontsize,
             fontweight="bold",
             zorder=4,
         )
