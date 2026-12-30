@@ -6,6 +6,7 @@ import argparse
 from collections.abc import Sequence
 
 from hospital_planner.expectimax import DurationVariationProbs, ExpectimaxPlanner
+from hospital_planner.minimax import MinimaxPlanner
 from hospital_planner.models import (
     BufferTarget,
     CostWeights,
@@ -65,6 +66,12 @@ def _resolve_planner(args: argparse.Namespace) -> Planner:
             duration_probs=probs,
             arrival_prob_severity_3=args.arrival_prob_g3,
             arrival_prob_severity_2=args.arrival_prob_g2,
+        )
+    if policy == "minimax":
+        return MinimaxPlanner(
+            depth=args.depth,
+            adversary_budget=args.adversary_budget,
+            use_alpha_beta=not args.no_alpha_beta,
         )
     raise ValueError(f"Política desconocida: {policy}")
 
@@ -315,7 +322,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sim_parser.add_argument(
         "--policy",
-        choices=["greedy", "ucs", "astar", "expectimax"],
+        choices=["greedy", "ucs", "astar", "expectimax", "minimax"],
         default="greedy",
         help="Política planificadora a ejecutar (por defecto: greedy).",
     )
@@ -329,7 +336,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--depth",
         type=int,
         default=2,
-        help="Profundidad máxima de búsqueda para Expectimax (por defecto: 2).",
+        help="Profundidad máxima de búsqueda para Expectimax y Minimax (por defecto: 2).",
+    )
+    sim_parser.add_argument(
+        "--adversary-budget",
+        type=int,
+        default=1,
+        help="Presupuesto máximo de eventos adversos en el horizonte para Minimax (por defecto: 1).",
+    )
+    sim_parser.add_argument(
+        "--no-alpha-beta",
+        action="store_true",
+        default=False,
+        help="Desactiva la poda Alfa-Beta en Minimax (por defecto: activada).",
     )
     sim_parser.add_argument(
         "--duration-probs",

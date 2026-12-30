@@ -10,6 +10,7 @@ from hospital_planner.expectimax import (
     DurationVariationProbs,
     ExpectimaxPlanner,
 )
+from hospital_planner.minimax import MinimaxPlanner
 from hospital_planner.models import (
     Action,
     AssignmentRecord,
@@ -55,6 +56,7 @@ __all__ = [
     "GreedyPlanner",
     "HospitalConfig",
     "HospitalState",
+    "MinimaxPlanner",
     "OfflinePlanResult",
     "PathEstimate",
     "Patient",

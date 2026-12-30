@@ -306,3 +306,38 @@ def test_cli_simulate_supports_expectimax_with_depth_and_probabilities(
     assert "Resumen de simulación" in out
     assert "Política: expectimax" in out
     assert "Coste total:" in out
+
+
+
+@pytest.mark.parametrize("extra_flags", [[], ["--no-alpha-beta"]])
+def test_cli_simulate_supports_minimax_with_depth_and_adversary_budget(
+    capsys,
+    extra_flags: list[str],
+) -> None:
+    """`simulate` admite la política `minimax` con profundidad, presupuesto adversarial y poda Alfa-Beta."""
+    exit_code = main(
+        [
+            "simulate",
+            "--policy",
+            "minimax",
+            "--depth",
+            "2",
+            "--adversary-budget",
+            "1",
+            *extra_flags,
+            "--operating-rooms",
+            "2",
+            "--boxes",
+            "3",
+            "--doctors",
+            "4",
+            "--ticks",
+            "12",
+        ]
+    )
+
+    assert exit_code == 0
+    out = capsys.readouterr().out
+    assert "Resumen de simulación" in out
+    assert "Política: minimax" in out
+    assert "Coste total:" in out
