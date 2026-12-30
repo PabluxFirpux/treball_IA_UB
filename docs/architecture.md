@@ -14,7 +14,7 @@ La arquitectura separa el **mundo real simulado** (que conoce la duración real 
 | `cost.py` | Función de coste compartida (`waiting_step_cost`, `buffer_step_cost`, `closing_penalty`) empleada idénticamente por el simulador y todos los algoritmos. |
 | `scenarios.py` | Generador sintético reproducible (`generate_scenario`) con perfiles `normal`, `alta_saturacion` y `oleada_urgencias`, e I/O sin pérdida en JSON y CSV (`save_scenario`, `load_scenario`). |
 | `simulator.py` | Motor discreto no expulsivo de la **Jornada** (`run_simulation`), validación estricta de capacidades de **Quirófanos**, **Boxes** y **Doctores**, y registro de historial para métricas y Gantt. |
-| `_canonical.py` | Primitivas canónicas compartidas (`CanonicalState`, `BoxSlot`, generación de acciones factibles, avance de salas, coste de paso y heurística de nodo hoja). |
+| `_canonical.py` | Primitivas canónicas compartidas (`CanonicalState`, `BoxSlot`, generación de acciones factibles, avance de **Quirófanos** y **Boxes**, coste de paso y heurística de nodo hoja). |
 | `planner.py` | Interfaz común `Planner` (`Protocol`) y política de referencia `GreedyPlanner`. |
 | `search.py` | Búsqueda determinista óptima `plan_offline` (UCS y A\* con heurística admisible FIFO) y planificadores por horizonte deslizante `UCSPlanner` y `AStarPlanner`. |
 | `expectimax.py` | `ExpectimaxPlanner` y `DurationVariationProbs`: árbol Max–Chance con variación de duración (20%/60%/20%) y llegadas imprevistas de **Gravedad** 2 y 3. |
@@ -67,16 +67,16 @@ classDiagram
         +int arrival_tick
         +Severity severity
         +int nominal_duration
-        +int? actual_duration
-        +effective_actual_duration() int
+        +Optional~int~ actual_duration
+        +int effective_actual_duration
     }
 
     class Scenario {
         +str name
         +HospitalConfig config
         +tuple~Patient~ patients
-        +ScenarioProfile? profile
-        +int? seed
+        +Optional~ScenarioProfile~ profile
+        +Optional~int~ seed
     }
 
     class HospitalState {
@@ -106,7 +106,7 @@ classDiagram
         +tuple~str~ overtime_patient_ids
         +tuple~TickSnapshot~ snapshots
         +CostBreakdown cost_breakdown
-        +total_cost() float
+        +float total_cost
     }
 
     class CostBreakdown {
@@ -118,12 +118,12 @@ classDiagram
 
     class Planner {
         <<interface>>
-        +name() str
+        +str name
         +choose_action(state, config) Action
     }
 
     class GreedyPlanner {
-        +name() str
+        +str name
         +choose_action(state, config) Action
     }
 
@@ -252,7 +252,7 @@ flowchart TD
     TickLoop -- "No (Fin de Jornada)" --> Closing["7. Penalización de cierre (no atendidos y horas extra: 100/30/5)"]
     Closing --> Result["Construir SimulationResult y CostBreakdown"]
     Result --> Export["Benchmark / CLI: exportar runs.csv, summary.csv, JSON, gráficas PNG y diagramas de Gantt"]
-    Export --> End(["Fin"])
+    Export --> Fin(["Fin"])
 ```
 
 ---
@@ -271,6 +271,6 @@ flowchart TD
 
 ## 5. Decisiones clave de diseño (referencia ADR-0001)
 
-1. **Estado canónico sin simetrías**: los tiempos restantes de **Quirófanos** y **Boxes** ocupados se almacenan como tuplas ordenadas (`CanonicalState`), colapsando permutaciones equivalentes de salas idénticas y reduciendo drásticamente el factor de ramificación en **UCS**, **A\***, **Expectimax** y **Minimax**.
+1. **Estado canónico sin simetrías**: los tiempos restantes de **Quirófanos** y **Boxes** ocupados se almacenan como tuplas ordenadas (`CanonicalState`), colapsando permutaciones equivalentes de **Quirófanos** o **Boxes** idénticos y reduciendo drásticamente el factor de ramificación en **UCS**, **A\***, **Expectimax** y **Minimax**.
 2. **Separación entre conocimiento del planificador y realidad**: `HospitalState` nunca expone `actual_duration`. Si una atención se prolonga más allá de `nominal_duration`, el planificador únicamente observa que el recurso continúa ocupado (`nominal_remaining >= 1`).
 3. **Justificación del modelo simplificado**: tal como recoge [`ADR-0001`](adr/0001-triage-and-receding-horizon-model.md), la eliminación de especialidades quirúrgicas y la sustitución de la OR-Library por el generador sintético parametrizable permiten aislar y demostrar empíricamente el fenómeno central de la asignatura: cómo cada algoritmo de IA gestiona la reserva preventiva de **Buffer** bajo incertidumbre.
