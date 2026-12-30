@@ -9,12 +9,17 @@ configurable y evaluación heurística en nodos hoja.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import heapq
 import math
 import time
-from typing import NamedTuple
 
+from hospital_planner._canonical import (
+    BoxSlot,
+    CanonicalState,
+    generate_valid_actions,
+    validate_nominal_durations,
+)
 from hospital_planner.cost import buffer_step_cost, closing_penalty, waiting_step_cost
 from hospital_planner.models import (
     Action,
@@ -22,7 +27,6 @@ from hospital_planner.models import (
     HospitalState,
     Severity,
 )
-from hospital_planner.search import DEFAULT_NOMINAL_DURATIONS
 
 
 @dataclass(frozen=True)
@@ -42,7 +46,7 @@ class DurationVariationProbs:
             ("nominal", self.nominal),
             ("prolonged", self.prolonged),
         ):
-            if prob < 0.0 or prob > 1.0:
+            if not (0.0 <= prob <= 1.0):
                 raise ValueError(
                     f"La probabilidad '{name}' debe estar en [0, 1]; recibido {prob}"
                 )
@@ -53,77 +57,17 @@ class DurationVariationProbs:
             )
 
 
-class _BoxSlot(NamedTuple):
-    """Box ocupado representado canónicamente por tiempo restante y Gravedad."""
+@dataclass
+class _EvalContext:
+    """Contexto mutable de evaluación para una decisión Expectimax."""
 
-    remaining: int
-    severity: Severity
-
-
-@dataclass(frozen=True)
-class _TreeState:
-    """Estado canónico interno utilizado durante la evaluación del árbol Expectimax."""
-
-    tick: int
-    operating_room_remaining: tuple[int, ...]
-    box_remaining: tuple[_BoxSlot, ...]
-    waiting_3: int
-    waiting_2: int
-    waiting_1: int
-
-    def free_operating_rooms(self, config: HospitalConfig) -> int:
-        return config.operating_rooms - len(self.operating_room_remaining)
-
-    def free_boxes(self, config: HospitalConfig) -> int:
-        return config.boxes - len(self.box_remaining)
-
-    def free_doctors(self, config: HospitalConfig) -> int:
-        used = (
-            len(self.operating_room_remaining) * config.doctors_per_operating_room
-            + len(self.box_remaining) * config.doctors_per_box
-        )
-        return config.doctors - used
-
-
-def _generate_valid_actions(
-    state: _TreeState,
-    config: HospitalConfig,
-) -> list[Action]:
-    """Genera todas las acciones factibles respetando Quirófanos, Boxes y Doctores."""
-    free_or = state.free_operating_rooms(config)
-    free_boxes = state.free_boxes(config)
-    free_doctors = state.free_doctors(config)
-
-    max_a3 = min(
-        state.waiting_3,
-        free_or,
-        free_doctors // config.doctors_per_operating_room,
-    )
-
-    actions: list[Action] = []
-    for a3 in range(max_a3 + 1):
-        docs_after_3 = free_doctors - a3 * config.doctors_per_operating_room
-        max_boxes_by_docs = docs_after_3 // config.doctors_per_box
-        max_a2 = min(state.waiting_2, free_boxes, max_boxes_by_docs)
-        for a2 in range(max_a2 + 1):
-            rem_boxes = free_boxes - a2
-            rem_box_docs = (
-                docs_after_3 - a2 * config.doctors_per_box
-            ) // config.doctors_per_box
-            max_a1 = min(state.waiting_1, rem_boxes, rem_box_docs)
-            for a1 in range(max_a1 + 1):
-                actions.append(
-                    Action(
-                        admit_severity_3=a3,
-                        admit_severity_2=a2,
-                        admit_severity_1=a1,
-                    )
-                )
-    return actions
+    config: HospitalConfig
+    memo: dict[tuple[CanonicalState, int], float] = field(default_factory=dict)
+    nodes_evaluated: int = 0
 
 
 def _leaf_heuristic_cost(
-    state: _TreeState,
+    state: CanonicalState,
     config: HospitalConfig,
     nominal_durations: Mapping[Severity, int],
 ) -> float:
@@ -197,10 +141,11 @@ def _leaf_heuristic_cost(
             popped_docs = [heapq.heappop(doctor_ready) for _ in range(docs_needed)]
             start = max(room_avail, max(popped_docs))
             if start >= end_tick:
+                # No puede iniciarse antes del cierre: restaurar recursos sin bloquearlos
                 cost += rem_ticks * wait_w + close_w
-                heapq.heappush(room_heap, end_tick)
-                for _ in range(docs_needed):
-                    heapq.heappush(doctor_ready, end_tick)
+                heapq.heappush(room_heap, room_avail)
+                for doc_avail in popped_docs:
+                    heapq.heappush(doctor_ready, doc_avail)
             else:
                 cost += (start - state.tick) * wait_w
                 finish = start + dur
@@ -215,9 +160,9 @@ def _leaf_heuristic_cost(
 
 def _advance_rooms(
     post_or: tuple[int, ...],
-    post_box: tuple[_BoxSlot, ...],
+    post_box: tuple[BoxSlot, ...],
     progress: int,
-) -> tuple[tuple[int, ...], tuple[_BoxSlot, ...]]:
+) -> tuple[tuple[int, ...], tuple[BoxSlot, ...]]:
     """Avanza los tiempos restantes de Quirófanos y Boxes según la variación de duración.
 
     - `progress == 2`: duración corta (libera antes).
@@ -230,7 +175,7 @@ def _advance_rooms(
     next_or = tuple(sorted(rem - progress for rem in post_or if rem > progress))
     next_box = tuple(
         sorted(
-            _BoxSlot(slot.remaining - progress, slot.severity)
+            BoxSlot(slot.remaining - progress, slot.severity)
             for slot in post_box
             if slot.remaining > progress
         )
@@ -276,22 +221,11 @@ class ExpectimaxPlanner:
                 f"`arrival_prob_severity_2` debe estar en [0, 1]; recibido {arrival_prob_severity_2}"
             )
 
-        durations = (
-            dict(DEFAULT_NOMINAL_DURATIONS)
-            if nominal_durations is None
-            else dict(nominal_durations)
-        )
-        for sev in (3, 2, 1):
-            if sev not in durations or durations[sev] < 1:
-                raise ValueError(
-                    f"Duración nominal inválida para Gravedad {sev}: {durations.get(sev)}"
-                )
-
         self._depth = depth
         self._duration_probs = parsed_probs
         self._arrival_prob_3 = arrival_prob_severity_3
         self._arrival_prob_2 = arrival_prob_severity_2
-        self._nominal_durations = durations
+        self._nominal_durations = validate_nominal_durations(nominal_durations)
 
         # Precalcular ramas de llegadas con probabilidad positiva
         p3 = arrival_prob_severity_3
@@ -365,27 +299,23 @@ class ExpectimaxPlanner:
             self.total_planning_time_seconds += elapsed
             return Action()
 
-        root = _TreeState(
+        root = CanonicalState(
             tick=state.tick,
             operating_room_remaining=tuple(sorted(state.operating_room_remaining)),
-            box_remaining=tuple(sorted(_BoxSlot(rem, 1) for rem in state.box_remaining)),
+            box_remaining=tuple(sorted(BoxSlot(rem, 1) for rem in state.box_remaining)),
             waiting_3=state.waiting_severity_3,
             waiting_2=state.waiting_severity_2,
             waiting_1=state.waiting_severity_1,
         )
 
-        memo: dict[tuple[_TreeState, int], float] = {}
-        nodes_counter = [0]
-
+        ctx = _EvalContext(config=config)
         best_action = Action()
         best_utility = float("-inf")
         best_tie_key = (-1, -1, -1)
 
-        nodes_counter[0] += 1  # Nodo Max raíz
-        for action in _generate_valid_actions(root, config):
-            utility = self._evaluate_action(
-                root, action, self._depth, config, memo, nodes_counter
-            )
+        ctx.nodes_evaluated += 1  # Nodo Max raíz
+        for action in generate_valid_actions(root, config):
+            utility = self._evaluate_action(root, action, self._depth, ctx)
             tie_key = (
                 action.admit_severity_3,
                 action.admit_severity_2,
@@ -399,53 +329,48 @@ class ExpectimaxPlanner:
                 best_tie_key = tie_key
 
         elapsed = time.perf_counter() - start_time
-        self.last_nodes_evaluated = nodes_counter[0]
+        self.last_nodes_evaluated = ctx.nodes_evaluated
         self.last_decision_time_seconds = elapsed
-        self.total_nodes_evaluated += nodes_counter[0]
+        self.total_nodes_evaluated += ctx.nodes_evaluated
         self.total_planning_time_seconds += elapsed
         return best_action
 
     def _max_value(
         self,
-        state: _TreeState,
+        state: CanonicalState,
         remaining_depth: int,
-        config: HospitalConfig,
-        memo: dict[tuple[_TreeState, int], float],
-        nodes_counter: list[int],
+        ctx: _EvalContext,
     ) -> float:
         """Evalúa un nodo Max devolviendo la máxima utilidad esperada (-coste)."""
         cache_key = (state, remaining_depth)
-        if cache_key in memo:
-            return memo[cache_key]
+        if cache_key in ctx.memo:
+            return ctx.memo[cache_key]
 
-        nodes_counter[0] += 1
+        ctx.nodes_evaluated += 1
 
-        if state.tick >= config.shift_ticks or remaining_depth == 0:
-            value = -_leaf_heuristic_cost(state, config, self._nominal_durations)
-            memo[cache_key] = value
+        if state.tick >= ctx.config.shift_ticks or remaining_depth == 0:
+            value = -_leaf_heuristic_cost(state, ctx.config, self._nominal_durations)
+            ctx.memo[cache_key] = value
             return value
 
         best_utility = float("-inf")
-        for action in _generate_valid_actions(state, config):
-            utility = self._evaluate_action(
-                state, action, remaining_depth, config, memo, nodes_counter
-            )
+        for action in generate_valid_actions(state, ctx.config):
+            utility = self._evaluate_action(state, action, remaining_depth, ctx)
             if utility > best_utility:
                 best_utility = utility
 
-        memo[cache_key] = best_utility
+        ctx.memo[cache_key] = best_utility
         return best_utility
 
     def _evaluate_action(
         self,
-        state: _TreeState,
+        state: CanonicalState,
         action: Action,
         remaining_depth: int,
-        config: HospitalConfig,
-        memo: dict[tuple[_TreeState, int], float],
-        nodes_counter: list[int],
+        ctx: _EvalContext,
     ) -> float:
         """Aplica una acción en el nodo Max y delega la transición aleatoria al nodo Chance."""
+        config = ctx.config
         post_or = list(state.operating_room_remaining)
         if action.admit_severity_3 > 0:
             post_or.extend([self._nominal_durations[3]] * action.admit_severity_3)
@@ -453,11 +378,11 @@ class ExpectimaxPlanner:
         post_box = list(state.box_remaining)
         if action.admit_severity_2 > 0:
             post_box.extend(
-                [_BoxSlot(self._nominal_durations[2], 2)] * action.admit_severity_2
+                [BoxSlot(self._nominal_durations[2], 2)] * action.admit_severity_2
             )
         if action.admit_severity_1 > 0:
             post_box.extend(
-                [_BoxSlot(self._nominal_durations[1], 1)] * action.admit_severity_1
+                [BoxSlot(self._nominal_durations[1], 1)] * action.admit_severity_1
             )
 
         post_w3 = state.waiting_3 - action.admit_severity_3
@@ -481,36 +406,30 @@ class ExpectimaxPlanner:
         )
         immediate_cost = step_wait_cost + buf_eval.total_cost
 
+        post_state = CanonicalState(
+            tick=state.tick + 1,
+            operating_room_remaining=tuple(post_or),
+            box_remaining=tuple(post_box),
+            waiting_3=post_w3,
+            waiting_2=post_w2,
+            waiting_1=post_w1,
+        )
         expected_future_utility = self._chance_value(
-            next_tick=state.tick + 1,
-            post_or=tuple(post_or),
-            post_box=tuple(post_box),
-            post_w3=post_w3,
-            post_w2=post_w2,
-            post_w1=post_w1,
-            remaining_depth=remaining_depth - 1,
-            config=config,
-            memo=memo,
-            nodes_counter=nodes_counter,
+            post_state, remaining_depth - 1, ctx
         )
         return -immediate_cost + expected_future_utility
 
     def _chance_value(
         self,
-        *,
-        next_tick: int,
-        post_or: tuple[int, ...],
-        post_box: tuple[_BoxSlot, ...],
-        post_w3: int,
-        post_w2: int,
-        post_w1: int,
+        post_state: CanonicalState,
         remaining_depth: int,
-        config: HospitalConfig,
-        memo: dict[tuple[_TreeState, int], float],
-        nodes_counter: list[int],
+        ctx: _EvalContext,
     ) -> float:
         """Evalúa un nodo Chance combinando variación de duración y llegadas urgentes."""
-        nodes_counter[0] += 1
+        ctx.nodes_evaluated += 1
+        config = ctx.config
+        post_or = post_state.operating_room_remaining
+        post_box = post_state.box_remaining
 
         # Si no hay Quirófanos ni Boxes ocupados, la variación de duración no cambia el estado
         if not post_or and not post_box:
@@ -519,13 +438,17 @@ class ExpectimaxPlanner:
             duration_branches = self._duration_outcomes
 
         expected_utility = 0.0
-        is_shift_end = next_tick >= config.shift_ticks
+        is_shift_end = post_state.tick >= config.shift_ticks
 
         for progress, dur_prob in duration_branches:
             next_or, next_box = _advance_rooms(post_or, post_box, progress)
 
             if is_shift_end:
-                unattended: dict[Severity, int] = {3: post_w3, 2: post_w2, 1: post_w1}
+                unattended: dict[Severity, int] = {
+                    3: post_state.waiting_3,
+                    2: post_state.waiting_2,
+                    1: post_state.waiting_1,
+                }
                 overtime: dict[Severity, int] = {
                     3: len(next_or),
                     2: sum(1 for slot in next_box if slot.severity == 2),
@@ -541,17 +464,15 @@ class ExpectimaxPlanner:
 
             for arr_3, arr_2, arr_prob in self._arrival_outcomes:
                 branch_prob = dur_prob * arr_prob
-                next_state = _TreeState(
-                    tick=next_tick,
+                next_state = CanonicalState(
+                    tick=post_state.tick,
                     operating_room_remaining=next_or,
                     box_remaining=next_box,
-                    waiting_3=post_w3 + arr_3,
-                    waiting_2=post_w2 + arr_2,
-                    waiting_1=post_w1,
+                    waiting_3=post_state.waiting_3 + arr_3,
+                    waiting_2=post_state.waiting_2 + arr_2,
+                    waiting_1=post_state.waiting_1,
                 )
-                child_utility = self._max_value(
-                    next_state, remaining_depth, config, memo, nodes_counter
-                )
+                child_utility = self._max_value(next_state, remaining_depth, ctx)
                 expected_utility += branch_prob * child_utility
 
         return expected_utility

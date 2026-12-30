@@ -41,32 +41,30 @@ def build_default_scenario() -> list[Patient]:
     ]
 
 
-def _resolve_planner(
-    policy: str,
-    horizon: int = 4,
-    depth: int = 2,
-    duration_probs: tuple[float, float, float] | None = None,
-    arrival_prob_g3: float = 0.15,
-    arrival_prob_g2: float = 0.25,
-) -> Planner:
-    """Devuelve la instancia de planificador correspondiente al nombre dado."""
+def _resolve_planner(args: argparse.Namespace) -> Planner:
+    """Devuelve la instancia de planificador correspondiente a los argumentos de CLI."""
+    policy: str = args.policy
     if policy == "greedy":
         return GreedyPlanner()
     if policy == "ucs":
-        return UCSPlanner(horizon=horizon)
+        return UCSPlanner(horizon=args.horizon)
     if policy == "astar":
-        return AStarPlanner(horizon=horizon)
+        return AStarPlanner(horizon=args.horizon)
     if policy == "expectimax":
         probs = (
-            DurationVariationProbs(*duration_probs)
-            if duration_probs is not None
+            DurationVariationProbs(
+                short=args.duration_probs[0],
+                nominal=args.duration_probs[1],
+                prolonged=args.duration_probs[2],
+            )
+            if args.duration_probs is not None
             else DurationVariationProbs()
         )
         return ExpectimaxPlanner(
-            depth=depth,
+            depth=args.depth,
             duration_probs=probs,
-            arrival_prob_severity_3=arrival_prob_g3,
-            arrival_prob_severity_2=arrival_prob_g2,
+            arrival_prob_severity_3=args.arrival_prob_g3,
+            arrival_prob_severity_2=args.arrival_prob_g2,
         )
     raise ValueError(f"Política desconocida: {policy}")
 
@@ -402,23 +400,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             config = _build_config_from_args(args)
             patients = build_default_scenario()
 
-        duration_probs = (
-            (
-                args.duration_probs[0],
-                args.duration_probs[1],
-                args.duration_probs[2],
-            )
-            if args.duration_probs is not None
-            else None
-        )
-        planner = _resolve_planner(
-            args.policy,
-            horizon=args.horizon,
-            depth=args.depth,
-            duration_probs=duration_probs,
-            arrival_prob_g3=args.arrival_prob_g3,
-            arrival_prob_g2=args.arrival_prob_g2,
-        )
+        planner = _resolve_planner(args)
         result = run_simulation(config, patients, planner)
         print(format_simulation_summary(result))
         return 0

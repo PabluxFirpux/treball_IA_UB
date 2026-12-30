@@ -241,3 +241,43 @@ def test_expectimax_depth_controls_search_effort_and_duration_probs_affect_decis
     )
     assert short_planner.choose_action(near_close_state, config).admit_severity_1 == 1
     assert prolonged_planner.choose_action(near_close_state, config).admit_severity_1 == 0
+
+
+def test_expectimax_rejects_nan_duration_prob_and_admits_box_patient_when_or_full_until_close() -> None:
+    """Rechaza NaN en probabilidades y no bloquea Doctores libres si el Quirófano está ocupado hasta el cierre."""
+    with pytest.raises(ValueError, match="\\[0, 1\\]"):
+        DurationVariationProbs(short=float("nan"), nominal=0.6, prolonged=0.4)
+
+    # 1 Quirófano ocupado hasta el cierre (rem=4, quedan 3 ticks), 1 Box libre, 2 Doctores (1 libre).
+    # En cola hay 1 Paciente de Gravedad 3 (no cabe en Quirófano antes del cierre) y 1 de Gravedad 2
+    # (sí cabe en el Box libre con el Doctor libre y ahorra espera/cierre).
+    config = HospitalConfig(
+        operating_rooms=1,
+        boxes=1,
+        doctors=2,
+        doctors_per_operating_room=1,
+        shift_ticks=4,
+        buffer_target=BufferTarget(min_free_operating_rooms=0, min_free_boxes=0),
+        cost_weights=CostWeights(
+            buffer_operating_room_penalty=0.0,
+            buffer_box_penalty=0.0,
+        ),
+    )
+    state = HospitalState(
+        tick=1,
+        operating_room_remaining=(4,),
+        box_remaining=(),
+        waiting_severity_3=1,
+        waiting_severity_2=1,
+        waiting_severity_1=0,
+    )
+
+    planner = ExpectimaxPlanner(
+        depth=1,
+        duration_probs=(0.0, 1.0, 0.0),
+        arrival_prob_severity_3=0.0,
+        arrival_prob_severity_2=0.0,
+    )
+    action = planner.choose_action(state, config)
+    assert action.admit_severity_3 == 0
+    assert action.admit_severity_2 == 1
