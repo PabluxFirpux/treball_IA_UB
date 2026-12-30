@@ -12,6 +12,7 @@ from typing import Literal
 
 Severity = Literal[1, 2, 3]
 ResourceKind = Literal["operating_room", "box"]
+ScenarioProfile = Literal["normal", "alta_saturacion", "oleada_urgencias"]
 
 
 @dataclass(frozen=True)
@@ -290,3 +291,18 @@ class SimulationResult:
     def total_cost(self) -> float:
         """Coste total acumulado de la Jornada."""
         return self.cost_breakdown.total_cost
+
+
+@dataclass(frozen=True)
+class Scenario:
+    """Escenario completo de simulación con Pacientes, configuración y metadatos."""
+
+    name: str
+    config: HospitalConfig
+    patients: tuple[Patient, ...]
+    profile: ScenarioProfile | None = None
+    seed: int | None = None
+
+    def __post_init__(self) -> None:
+        if not self.name or not self.name.strip():
+            raise ValueError("El nombre del escenario no puede estar vacío")

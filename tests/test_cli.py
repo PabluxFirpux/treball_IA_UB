@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import subprocess
 import sys
 
+import pytest
+
 from hospital_planner.cli import main
+from hospital_planner.scenarios import load_scenario
 
 
 def test_cli_simulate_prints_spanish_summary_and_respects_resource_flags(
@@ -161,3 +165,75 @@ def test_cli_module_invocation_via_subprocess() -> None:
     assert proc.returncode == 0
     assert "Resumen de simulación" in proc.stdout
     assert "Coste total:" in proc.stdout
+
+
+@pytest.mark.parametrize("suffix", [".json", ".csv"])
+def test_cli_generate_creates_scenario_and_simulate_loads_and_overrides(
+    tmp_path: Path,
+    capsys,
+    suffix: str,
+) -> None:
+    """`generate` crea JSON/CSV y `simulate --scenario` lo carga permitiendo sobrescribir recursos."""
+    scenario_path = tmp_path / f"oleada{suffix}"
+
+    gen_code = main(
+        [
+            "generate",
+            "--profile",
+            "oleada_urgencias",
+            "--seed",
+            "11",
+            "--output",
+            str(scenario_path),
+            "--operating-rooms",
+            "3",
+            "--boxes",
+            "5",
+            "--doctors",
+            "7",
+            "--ticks",
+            "24",
+        ]
+    )
+    assert gen_code == 0
+    assert scenario_path.exists()
+    gen_out = capsys.readouterr().out
+    assert "Escenario generado" in gen_out
+
+    loaded = load_scenario(scenario_path)
+    assert loaded.profile == "oleada_urgencias"
+    assert loaded.seed == 11
+    assert loaded.config.operating_rooms == 3
+    assert loaded.config.boxes == 5
+    assert loaded.config.doctors == 7
+    assert loaded.config.shift_ticks == 24
+
+    # `simulate --scenario` sin flags de recursos usa la configuración embebida
+    sim_code = main(["simulate", "--scenario", str(scenario_path)])
+    assert sim_code == 0
+    sim_out = capsys.readouterr().out
+    assert "Quirófanos: 3" in sim_out
+    assert "Boxes: 5" in sim_out
+    assert "Doctores: 7" in sim_out
+    assert "Jornada: 24 ticks" in sim_out
+
+    # Sobrescribir Quirófanos, Boxes y Doctores por flags mantiene el resto del escenario
+    override_code = main(
+        [
+            "simulate",
+            "--scenario",
+            str(scenario_path),
+            "--operating-rooms",
+            "1",
+            "--boxes",
+            "2",
+            "--doctors",
+            "2",
+        ]
+    )
+    assert override_code == 0
+    override_out = capsys.readouterr().out
+    assert "Quirófanos: 1" in override_out
+    assert "Boxes: 2" in override_out
+    assert "Doctores: 2" in override_out
+    assert "Jornada: 24 ticks" in override_out

@@ -10,9 +10,16 @@ from hospital_planner.models import (
     CostWeights,
     HospitalConfig,
     Patient,
+    Scenario,
     SimulationResult,
 )
 from hospital_planner.planner import GreedyPlanner, Planner
+from hospital_planner.scenarios import (
+    SCENARIO_PROFILES,
+    generate_scenario,
+    load_scenario,
+    save_scenario,
+)
 from hospital_planner.simulator import run_simulation
 
 
@@ -94,6 +101,186 @@ def format_simulation_summary(result: SimulationResult) -> str:
     return "\n".join(lines)
 
 
+def _add_hospital_config_args(
+    parser: argparse.ArgumentParser,
+    *,
+    use_none_defaults: bool = False,
+) -> None:
+    """Añade las flags compartidas de configuración del hospital a un subparser."""
+    defaults = HospitalConfig()
+    parser.add_argument(
+        "--operating-rooms",
+        type=int,
+        default=None if use_none_defaults else defaults.operating_rooms,
+        help="Número de Quirófanos disponibles (por defecto: 2).",
+    )
+    parser.add_argument(
+        "--boxes",
+        type=int,
+        default=None if use_none_defaults else defaults.boxes,
+        help="Número de Boxes disponibles (por defecto: 4).",
+    )
+    parser.add_argument(
+        "--doctors",
+        type=int,
+        default=None if use_none_defaults else defaults.doctors,
+        help="Número total de Doctores en el pool común (por defecto: 5).",
+    )
+    parser.add_argument(
+        "--doctors-per-or",
+        type=int,
+        default=None if use_none_defaults else defaults.doctors_per_operating_room,
+        help="Número de Doctores requeridos por cada Quirófano activo (por defecto: 1).",
+    )
+    parser.add_argument(
+        "--ticks",
+        type=int,
+        default=None if use_none_defaults else defaults.shift_ticks,
+        help="Duración de la Jornada en ticks (por defecto: 32).",
+    )
+    parser.add_argument(
+        "--tick-minutes",
+        type=int,
+        default=None if use_none_defaults else defaults.tick_minutes,
+        help="Minutos por tick (por defecto: 15).",
+    )
+    parser.add_argument(
+        "--buffer-or",
+        type=int,
+        default=(
+            None
+            if use_none_defaults
+            else defaults.buffer_target.min_free_operating_rooms
+        ),
+        help="Objetivo de Buffer de Quirófanos libres con Doctor (por defecto: 1).",
+    )
+    parser.add_argument(
+        "--buffer-boxes",
+        type=int,
+        default=None if use_none_defaults else defaults.buffer_target.min_free_boxes,
+        help="Objetivo de Buffer de Boxes libres con Doctor (por defecto: 1).",
+    )
+    parser.add_argument(
+        "--wait-weights",
+        type=float,
+        nargs=3,
+        metavar=("G3", "G2", "G1"),
+        default=None if use_none_defaults else [50.0, 10.0, 1.0],
+        help="Pesos de espera por tick para Gravedad 3, 2 y 1 (por defecto: 50 10 1).",
+    )
+    parser.add_argument(
+        "--buffer-penalties",
+        type=float,
+        nargs=2,
+        metavar=("QUIROFANO", "BOX"),
+        default=None if use_none_defaults else [8.0, 3.0],
+        help="Penalización por tick sin Buffer de Quirófano y Box (por defecto: 8 3).",
+    )
+    parser.add_argument(
+        "--closing-weights",
+        type=float,
+        nargs=3,
+        metavar=("G3", "G2", "G1"),
+        default=None if use_none_defaults else [100.0, 30.0, 5.0],
+        help="Penalización de cierre/horas extra para Gravedad 3, 2 y 1 (por defecto: 100 30 5).",
+    )
+
+
+def _build_config_from_args(
+    args: argparse.Namespace,
+    base: HospitalConfig | None = None,
+) -> HospitalConfig:
+    """Construye HospitalConfig combinando una base opcional con overrides de CLI."""
+    ref = base if base is not None else HospitalConfig()
+    wait_weights = args.wait_weights
+    buffer_penalties = args.buffer_penalties
+    closing_weights = args.closing_weights
+
+    return HospitalConfig(
+        operating_rooms=(
+            ref.operating_rooms
+            if args.operating_rooms is None
+            else args.operating_rooms
+        ),
+        boxes=ref.boxes if args.boxes is None else args.boxes,
+        doctors=ref.doctors if args.doctors is None else args.doctors,
+        doctors_per_operating_room=(
+            ref.doctors_per_operating_room
+            if args.doctors_per_or is None
+            else args.doctors_per_or
+        ),
+        doctors_per_box=ref.doctors_per_box,
+        shift_ticks=ref.shift_ticks if args.ticks is None else args.ticks,
+        tick_minutes=(
+            ref.tick_minutes if args.tick_minutes is None else args.tick_minutes
+        ),
+        buffer_target=BufferTarget(
+            min_free_operating_rooms=(
+                ref.buffer_target.min_free_operating_rooms
+                if args.buffer_or is None
+                else args.buffer_or
+            ),
+            min_free_boxes=(
+                ref.buffer_target.min_free_boxes
+                if args.buffer_boxes is None
+                else args.buffer_boxes
+            ),
+        ),
+        cost_weights=CostWeights(
+            wait_severity_3=(
+                ref.cost_weights.wait_severity_3
+                if wait_weights is None
+                else wait_weights[0]
+            ),
+            wait_severity_2=(
+                ref.cost_weights.wait_severity_2
+                if wait_weights is None
+                else wait_weights[1]
+            ),
+            wait_severity_1=(
+                ref.cost_weights.wait_severity_1
+                if wait_weights is None
+                else wait_weights[2]
+            ),
+            buffer_operating_room_penalty=(
+                ref.cost_weights.buffer_operating_room_penalty
+                if buffer_penalties is None
+                else buffer_penalties[0]
+            ),
+            buffer_box_penalty=(
+                ref.cost_weights.buffer_box_penalty
+                if buffer_penalties is None
+                else buffer_penalties[1]
+            ),
+            closing_severity_3=(
+                ref.cost_weights.closing_severity_3
+                if closing_weights is None
+                else closing_weights[0]
+            ),
+            closing_severity_2=(
+                ref.cost_weights.closing_severity_2
+                if closing_weights is None
+                else closing_weights[1]
+            ),
+            closing_severity_1=(
+                ref.cost_weights.closing_severity_1
+                if closing_weights is None
+                else closing_weights[2]
+            ),
+        ),
+    )
+
+
+def format_generated_summary(scenario: Scenario, output_path: str) -> str:
+    """Formatea un resumen en español tras generar y guardar un escenario."""
+    return (
+        f"Escenario generado: {scenario.name} "
+        f"(perfil={scenario.profile}, semilla={scenario.seed}, "
+        f"Pacientes={len(scenario.patients)}, Jornada={scenario.config.shift_ticks} ticks) "
+        f"-> {output_path}"
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Construye el parser de argumentos de la CLI."""
     parser = argparse.ArgumentParser(
@@ -107,83 +294,48 @@ def build_parser() -> argparse.ArgumentParser:
         help="Ejecuta una simulación de Jornada y muestra el resumen en español.",
     )
     sim_parser.add_argument(
+        "--scenario",
+        type=str,
+        default=None,
+        help="Ruta a un archivo de escenario (.json o .csv) a cargar.",
+    )
+    sim_parser.add_argument(
         "--policy",
         choices=["greedy"],
         default="greedy",
         help="Política planificadora a ejecutar (por defecto: greedy).",
     )
-    sim_parser.add_argument(
-        "--operating-rooms",
+    _add_hospital_config_args(sim_parser, use_none_defaults=True)
+
+    gen_parser = subparsers.add_parser(
+        "generate",
+        help="Genera un escenario sintético reproducible y lo guarda en JSON o CSV.",
+    )
+    gen_parser.add_argument(
+        "--profile",
+        choices=list(SCENARIO_PROFILES),
+        default="normal",
+        help="Perfil predefinido de llegadas (por defecto: normal).",
+    )
+    gen_parser.add_argument(
+        "--seed",
         type=int,
-        default=2,
-        help="Número de Quirófanos disponibles (por defecto: 2).",
+        default=0,
+        help="Semilla aleatoria para reproducibilidad (por defecto: 0).",
     )
-    sim_parser.add_argument(
-        "--boxes",
-        type=int,
-        default=4,
-        help="Número de Boxes disponibles (por defecto: 4).",
+    gen_parser.add_argument(
+        "--output",
+        type=str,
+        required=True,
+        help="Ruta de salida del escenario (.json o .csv).",
     )
-    sim_parser.add_argument(
-        "--doctors",
-        type=int,
-        default=5,
-        help="Número total de Doctores en el pool común (por defecto: 5).",
+    gen_parser.add_argument(
+        "--name",
+        type=str,
+        default=None,
+        help="Nombre opcional del escenario.",
     )
-    sim_parser.add_argument(
-        "--doctors-per-or",
-        type=int,
-        default=1,
-        help="Número de Doctores requeridos por cada Quirófano activo (por defecto: 1).",
-    )
-    sim_parser.add_argument(
-        "--ticks",
-        type=int,
-        default=32,
-        help="Duración de la Jornada en ticks (por defecto: 32).",
-    )
-    sim_parser.add_argument(
-        "--tick-minutes",
-        type=int,
-        default=15,
-        help="Minutos por tick (por defecto: 15).",
-    )
-    sim_parser.add_argument(
-        "--buffer-or",
-        type=int,
-        default=1,
-        help="Objetivo de Buffer de Quirófanos libres con Doctor (por defecto: 1).",
-    )
-    sim_parser.add_argument(
-        "--buffer-boxes",
-        type=int,
-        default=1,
-        help="Objetivo de Buffer de Boxes libres con Doctor (por defecto: 1).",
-    )
-    sim_parser.add_argument(
-        "--wait-weights",
-        type=float,
-        nargs=3,
-        metavar=("G3", "G2", "G1"),
-        default=[50.0, 10.0, 1.0],
-        help="Pesos de espera por tick para Gravedad 3, 2 y 1 (por defecto: 50 10 1).",
-    )
-    sim_parser.add_argument(
-        "--buffer-penalties",
-        type=float,
-        nargs=2,
-        metavar=("QUIROFANO", "BOX"),
-        default=[8.0, 3.0],
-        help="Penalización por tick sin Buffer de Quirófano y Box (por defecto: 8 3).",
-    )
-    sim_parser.add_argument(
-        "--closing-weights",
-        type=float,
-        nargs=3,
-        metavar=("G3", "G2", "G1"),
-        default=[100.0, 30.0, 5.0],
-        help="Penalización de cierre/horas extra para Gravedad 3, 2 y 1 (por defecto: 100 30 5).",
-    )
+    _add_hospital_config_args(gen_parser, use_none_defaults=False)
 
     return parser
 
@@ -194,32 +346,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "simulate":
-        config = HospitalConfig(
-            operating_rooms=args.operating_rooms,
-            boxes=args.boxes,
-            doctors=args.doctors,
-            doctors_per_operating_room=args.doctors_per_or,
-            shift_ticks=args.ticks,
-            tick_minutes=args.tick_minutes,
-            buffer_target=BufferTarget(
-                min_free_operating_rooms=args.buffer_or,
-                min_free_boxes=args.buffer_boxes,
-            ),
-            cost_weights=CostWeights(
-                wait_severity_3=args.wait_weights[0],
-                wait_severity_2=args.wait_weights[1],
-                wait_severity_1=args.wait_weights[2],
-                buffer_operating_room_penalty=args.buffer_penalties[0],
-                buffer_box_penalty=args.buffer_penalties[1],
-                closing_severity_3=args.closing_weights[0],
-                closing_severity_2=args.closing_weights[1],
-                closing_severity_1=args.closing_weights[2],
-            ),
-        )
+        if args.scenario is not None:
+            scenario = load_scenario(args.scenario)
+            config = _build_config_from_args(args, base=scenario.config)
+            patients: Sequence[Patient] = scenario.patients
+        else:
+            config = _build_config_from_args(args)
+            patients = build_default_scenario()
+
         planner = _resolve_planner(args.policy)
-        patients = build_default_scenario()
         result = run_simulation(config, patients, planner)
         print(format_simulation_summary(result))
+        return 0
+
+    if args.command == "generate":
+        config = _build_config_from_args(args)
+        scenario = generate_scenario(
+            profile=args.profile,
+            seed=args.seed,
+            config=config,
+            name=args.name,
+        )
+        saved_path = save_scenario(scenario, args.output)
+        print(format_generated_summary(scenario, str(saved_path)))
         return 0
 
     parser.error(f"Subcomando no soportado: {args.command}")
