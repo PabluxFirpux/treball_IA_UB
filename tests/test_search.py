@@ -41,8 +41,9 @@ def test_plan_offline_ucs_and_astar_find_exact_optimal_cost() -> None:
     # Escenario manual verificable:
     # 1 Quirófano, 1 Box, 2 Doctores, shift_ticks=3, Buffer=(1, 1).
     # P1 (t=0, G3, dur=4), P2 (t=0, G3, dur=2), P3 (t=0, G1, dur=2).
-    # - Si admitimos P1 en t=0 (OR rem=4 -> overtime +100) y P3 en t=0 (Box rem=2 -> buf Box 2*3=6):
-    #   P2 espera 3 ticks (3*50=150) + no atendido (+100); buf OR 3*8=24 -> Total = 380.0.
+    # - Si admitimos P1 en t=0 (Quirófano restante=4 -> horas extra +100) y P3 en t=0
+    #   (Box restante=2 -> Buffer Box 2*3=6):
+    #   P2 espera 3 ticks (3*50=150) + no atendido (+100); Buffer Quirófano 3*8=24 -> Total = 380.0.
     # - Si NO admitimos P3: P3 espera 3 ticks (3*1=3) + no atendido (+5) = 8 > 6 (peor).
     # - Si NO admitimos P1: P1 y P2 esperan 3 ticks (300) + 2 no atendidos (200) = 500 > 374 (peor).
     # Por tanto el óptimo determinista exacto es 380.0.
@@ -201,7 +202,7 @@ def test_plan_offline_admissibility_and_optimality_across_edge_cases(
 def test_plan_offline_canonical_representation_avoids_symmetric_room_explosion() -> None:
     """Con múltiples Quirófanos y Boxes idénticos, la representación canónica mantiene la búsqueda acotada."""
     # 3 Quirófanos idénticos y 4 Boxes idénticos: sin representación canónica,
-    # elegir qué sala física ocupar multiplicaría los estados por 3! * 4! = 144.
+    # elegir qué Quirófano o Box físico ocupar multiplicaría los estados por 3! * 4! = 144.
     config = HospitalConfig(
         operating_rooms=3,
         boxes=4,
