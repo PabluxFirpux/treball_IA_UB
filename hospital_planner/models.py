@@ -306,3 +306,10 @@ class Scenario:
     def __post_init__(self) -> None:
         if not self.name or not self.name.strip():
             raise ValueError("El nombre del escenario no puede estar vacío")
+        seen_ids: set[str] = set()
+        for patient in self.patients:
+            if patient.patient_id in seen_ids:
+                raise ValueError(
+                    f"Identificador de Paciente duplicado en el escenario: {patient.patient_id}"
+                )
+            seen_ids.add(patient.patient_id)

@@ -206,3 +206,51 @@ def test_scenario_io_rejects_unsupported_extension(tmp_path: Path) -> None:
     bad_path.write_text("contenido", encoding="utf-8")
     with pytest.raises(ValueError):
         load_scenario(bad_path)
+
+
+def test_csv_round_trip_preserves_patient_id_starting_with_hash(tmp_path: Path) -> None:
+    """Un Paciente cuyo identificador empieza por '#' no se pierde al recargar el CSV."""
+    scenario = Scenario(
+        name="hash_id_case",
+        config=HospitalConfig(),
+        patients=(
+            Patient("#001", arrival_tick=0, severity=3, nominal_duration=3, actual_duration=3),
+            Patient("P002", arrival_tick=1, severity=1, nominal_duration=2, actual_duration=2),
+        ),
+    )
+    csv_path = tmp_path / "hash_ids.csv"
+    save_scenario(scenario, csv_path)
+    assert load_scenario(csv_path) == scenario
+
+
+def test_load_partial_json_config_uses_defaults_and_rejects_invalid_inputs(
+    tmp_path: Path,
+) -> None:
+    """JSON parcial usa defaults de HospitalConfig; duplicados y CSV malformado lanzan ValueError."""
+    partial_json = tmp_path / "partial.json"
+    partial_json.write_text(
+        '{"name": "parcial", "config": {"operating_rooms": 3}, '
+        '"patients": [{"patient_id": "P1", "arrival_tick": 0, "severity": 2, "nominal_duration": 2}]}\n',
+        encoding="utf-8",
+    )
+    loaded = load_scenario(partial_json)
+    assert loaded.config.operating_rooms == 3
+    assert loaded.config.boxes == HospitalConfig().boxes
+    assert loaded.config.cost_weights == HospitalConfig().cost_weights
+
+    # Identificadores duplicados fallan inmediatamente al construir Scenario
+    with pytest.raises(ValueError):
+        Scenario(
+            name="dup",
+            config=HospitalConfig(),
+            patients=(
+                Patient("P1", arrival_tick=0, severity=1, nominal_duration=2),
+                Patient("P1", arrival_tick=1, severity=2, nominal_duration=2),
+            ),
+        )
+
+    # CSV sin columnas obligatorias o con patient_id ausente falla con ValueError
+    bad_csv = tmp_path / "bad.csv"
+    bad_csv.write_text("patient_id,arrival_tick\n,0\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_scenario(bad_csv)

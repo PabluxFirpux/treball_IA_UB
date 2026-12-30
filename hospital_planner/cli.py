@@ -101,63 +101,54 @@ def format_simulation_summary(result: SimulationResult) -> str:
     return "\n".join(lines)
 
 
-def _add_hospital_config_args(
-    parser: argparse.ArgumentParser,
-    *,
-    use_none_defaults: bool = False,
-) -> None:
+def _add_hospital_config_args(parser: argparse.ArgumentParser) -> None:
     """Añade las flags compartidas de configuración del hospital a un subparser."""
-    defaults = HospitalConfig()
     parser.add_argument(
         "--operating-rooms",
         type=int,
-        default=None if use_none_defaults else defaults.operating_rooms,
+        default=None,
         help="Número de Quirófanos disponibles (por defecto: 2).",
     )
     parser.add_argument(
         "--boxes",
         type=int,
-        default=None if use_none_defaults else defaults.boxes,
+        default=None,
         help="Número de Boxes disponibles (por defecto: 4).",
     )
     parser.add_argument(
         "--doctors",
         type=int,
-        default=None if use_none_defaults else defaults.doctors,
+        default=None,
         help="Número total de Doctores en el pool común (por defecto: 5).",
     )
     parser.add_argument(
         "--doctors-per-or",
         type=int,
-        default=None if use_none_defaults else defaults.doctors_per_operating_room,
+        default=None,
         help="Número de Doctores requeridos por cada Quirófano activo (por defecto: 1).",
     )
     parser.add_argument(
         "--ticks",
         type=int,
-        default=None if use_none_defaults else defaults.shift_ticks,
+        default=None,
         help="Duración de la Jornada en ticks (por defecto: 32).",
     )
     parser.add_argument(
         "--tick-minutes",
         type=int,
-        default=None if use_none_defaults else defaults.tick_minutes,
+        default=None,
         help="Minutos por tick (por defecto: 15).",
     )
     parser.add_argument(
         "--buffer-or",
         type=int,
-        default=(
-            None
-            if use_none_defaults
-            else defaults.buffer_target.min_free_operating_rooms
-        ),
+        default=None,
         help="Objetivo de Buffer de Quirófanos libres con Doctor (por defecto: 1).",
     )
     parser.add_argument(
         "--buffer-boxes",
         type=int,
-        default=None if use_none_defaults else defaults.buffer_target.min_free_boxes,
+        default=None,
         help="Objetivo de Buffer de Boxes libres con Doctor (por defecto: 1).",
     )
     parser.add_argument(
@@ -165,7 +156,7 @@ def _add_hospital_config_args(
         type=float,
         nargs=3,
         metavar=("G3", "G2", "G1"),
-        default=None if use_none_defaults else [50.0, 10.0, 1.0],
+        default=None,
         help="Pesos de espera por tick para Gravedad 3, 2 y 1 (por defecto: 50 10 1).",
     )
     parser.add_argument(
@@ -173,7 +164,7 @@ def _add_hospital_config_args(
         type=float,
         nargs=2,
         metavar=("QUIROFANO", "BOX"),
-        default=None if use_none_defaults else [8.0, 3.0],
+        default=None,
         help="Penalización por tick sin Buffer de Quirófano y Box (por defecto: 8 3).",
     )
     parser.add_argument(
@@ -181,7 +172,7 @@ def _add_hospital_config_args(
         type=float,
         nargs=3,
         metavar=("G3", "G2", "G1"),
-        default=None if use_none_defaults else [100.0, 30.0, 5.0],
+        default=None,
         help="Penalización de cierre/horas extra para Gravedad 3, 2 y 1 (por defecto: 100 30 5).",
     )
 
@@ -190,7 +181,7 @@ def _build_config_from_args(
     args: argparse.Namespace,
     base: HospitalConfig | None = None,
 ) -> HospitalConfig:
-    """Construye HospitalConfig combinando una base opcional con overrides de CLI."""
+    """Construye HospitalConfig combinando una base opcional con sobrescrituras de CLI."""
     ref = base if base is not None else HospitalConfig()
     wait_weights = args.wait_weights
     buffer_penalties = args.buffer_penalties
@@ -305,7 +296,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="greedy",
         help="Política planificadora a ejecutar (por defecto: greedy).",
     )
-    _add_hospital_config_args(sim_parser, use_none_defaults=True)
+    _add_hospital_config_args(sim_parser)
 
     gen_parser = subparsers.add_parser(
         "generate",
@@ -335,7 +326,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Nombre opcional del escenario.",
     )
-    _add_hospital_config_args(gen_parser, use_none_defaults=False)
+    _add_hospital_config_args(gen_parser)
 
     return parser
 

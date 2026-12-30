@@ -32,13 +32,20 @@ _DURATION_VARIATION_PROBS: tuple[float, float, float] = (0.20, 0.60, 0.20)
 
 
 @dataclass(frozen=True)
+class _SurgeWindow:
+    """Ventana temporal con tasas elevadas de llegada durante la Jornada."""
+
+    rates: dict[Severity, float]
+    start_ratio: float
+    end_ratio: float
+
+
+@dataclass(frozen=True)
 class _ProfileSpec:
     """Parámetros de tasa de llegada por tick para un perfil sintético."""
 
     base_rates: dict[Severity, float]
-    surge_rates: dict[Severity, float] | None = None
-    surge_start_ratio: float = 0.0
-    surge_end_ratio: float = 0.0
+    surge: _SurgeWindow | None = None
 
 
 _PROFILE_SPECS: dict[ScenarioProfile, _ProfileSpec] = {
@@ -50,9 +57,11 @@ _PROFILE_SPECS: dict[ScenarioProfile, _ProfileSpec] = {
     ),
     "oleada_urgencias": _ProfileSpec(
         base_rates={1: 0.25, 2: 0.12, 3: 0.05},
-        surge_rates={1: 0.25, 2: 0.70, 3: 0.45},
-        surge_start_ratio=1.0 / 3.0,
-        surge_end_ratio=2.0 / 3.0,
+        surge=_SurgeWindow(
+            rates={1: 0.25, 2: 0.70, 3: 0.45},
+            start_ratio=1.0 / 3.0,
+            end_ratio=2.0 / 3.0,
+        ),
     ),
 }
 
@@ -96,17 +105,25 @@ def generate_scenario(
     spec = _PROFILE_SPECS[profile]
     rng = np.random.default_rng(seed)
 
-    surge_start = int(hospital_config.shift_ticks * spec.surge_start_ratio)
-    surge_end = int(hospital_config.shift_ticks * spec.surge_end_ratio)
+    surge_start = (
+        int(hospital_config.shift_ticks * spec.surge.start_ratio)
+        if spec.surge is not None
+        else 0
+    )
+    surge_end = (
+        int(hospital_config.shift_ticks * spec.surge.end_ratio)
+        if spec.surge is not None
+        else 0
+    )
 
     patients: list[Patient] = []
     counter = 1
     for tick in range(hospital_config.shift_ticks):
-        in_surge = (
-            spec.surge_rates is not None
-            and surge_start <= tick < surge_end
+        rates = (
+            spec.surge.rates
+            if spec.surge is not None and surge_start <= tick < surge_end
+            else spec.base_rates
         )
-        rates = spec.surge_rates if in_surge and spec.surge_rates is not None else spec.base_rates
 
         for severity in (3, 2, 1):
             arrivals = int(rng.poisson(rates[severity]))
@@ -134,47 +151,82 @@ def generate_scenario(
 
 
 _CSV_METADATA_PREFIX = "# hospital_planner_metadata: "
-_CSV_FIELDNAMES = (
+_CSV_REQUIRED_FIELDS = (
     "patient_id",
     "arrival_tick",
     "severity",
     "nominal_duration",
-    "actual_duration",
 )
+_CSV_FIELDNAMES = (*_CSV_REQUIRED_FIELDS, "actual_duration")
 
 
-def _config_to_dict(config: HospitalConfig) -> dict[str, Any]:
-    """Serializa HospitalConfig a un diccionario JSON-compatible."""
-    return asdict(config)
+def _validate_scenario_path(path: str | Path) -> tuple[Path, str]:
+    """Valida que la ruta tenga extensión .json o .csv y devuelve (Path, suffix)."""
+    target = Path(path)
+    suffix = target.suffix.lower()
+    if suffix not in (".json", ".csv"):
+        raise ValueError(
+            f"Formato de escenario no soportado '{suffix}'. Usa .json o .csv."
+        )
+    return target, suffix
 
 
 def _config_from_dict(raw: dict[str, Any]) -> HospitalConfig:
-    """Reconstruye HospitalConfig validando todos sus subcomponentes."""
-    buffer_raw = raw.get("buffer_target", {})
-    weights_raw = raw.get("cost_weights", {})
+    """Reconstruye HospitalConfig aplicando valores por defecto si falta algún campo."""
+    defaults = HospitalConfig()
+    default_buf = defaults.buffer_target
+    default_w = defaults.cost_weights
+    buffer_raw = raw.get("buffer_target") or {}
+    weights_raw = raw.get("cost_weights") or {}
+
     return HospitalConfig(
-        operating_rooms=int(raw["operating_rooms"]),
-        boxes=int(raw["boxes"]),
-        doctors=int(raw["doctors"]),
-        doctors_per_operating_room=int(raw["doctors_per_operating_room"]),
-        doctors_per_box=int(raw["doctors_per_box"]),
-        shift_ticks=int(raw["shift_ticks"]),
-        tick_minutes=int(raw["tick_minutes"]),
+        operating_rooms=int(raw.get("operating_rooms", defaults.operating_rooms)),
+        boxes=int(raw.get("boxes", defaults.boxes)),
+        doctors=int(raw.get("doctors", defaults.doctors)),
+        doctors_per_operating_room=int(
+            raw.get("doctors_per_operating_room", defaults.doctors_per_operating_room)
+        ),
+        doctors_per_box=int(raw.get("doctors_per_box", defaults.doctors_per_box)),
+        shift_ticks=int(raw.get("shift_ticks", defaults.shift_ticks)),
+        tick_minutes=int(raw.get("tick_minutes", defaults.tick_minutes)),
         buffer_target=BufferTarget(
-            min_free_operating_rooms=int(buffer_raw["min_free_operating_rooms"]),
-            min_free_boxes=int(buffer_raw["min_free_boxes"]),
+            min_free_operating_rooms=int(
+                buffer_raw.get(
+                    "min_free_operating_rooms", default_buf.min_free_operating_rooms
+                )
+            ),
+            min_free_boxes=int(
+                buffer_raw.get("min_free_boxes", default_buf.min_free_boxes)
+            ),
         ),
         cost_weights=CostWeights(
-            wait_severity_3=float(weights_raw["wait_severity_3"]),
-            wait_severity_2=float(weights_raw["wait_severity_2"]),
-            wait_severity_1=float(weights_raw["wait_severity_1"]),
-            buffer_operating_room_penalty=float(
-                weights_raw["buffer_operating_room_penalty"]
+            wait_severity_3=float(
+                weights_raw.get("wait_severity_3", default_w.wait_severity_3)
             ),
-            buffer_box_penalty=float(weights_raw["buffer_box_penalty"]),
-            closing_severity_3=float(weights_raw["closing_severity_3"]),
-            closing_severity_2=float(weights_raw["closing_severity_2"]),
-            closing_severity_1=float(weights_raw["closing_severity_1"]),
+            wait_severity_2=float(
+                weights_raw.get("wait_severity_2", default_w.wait_severity_2)
+            ),
+            wait_severity_1=float(
+                weights_raw.get("wait_severity_1", default_w.wait_severity_1)
+            ),
+            buffer_operating_room_penalty=float(
+                weights_raw.get(
+                    "buffer_operating_room_penalty",
+                    default_w.buffer_operating_room_penalty,
+                )
+            ),
+            buffer_box_penalty=float(
+                weights_raw.get("buffer_box_penalty", default_w.buffer_box_penalty)
+            ),
+            closing_severity_3=float(
+                weights_raw.get("closing_severity_3", default_w.closing_severity_3)
+            ),
+            closing_severity_2=float(
+                weights_raw.get("closing_severity_2", default_w.closing_severity_2)
+            ),
+            closing_severity_1=float(
+                weights_raw.get("closing_severity_1", default_w.closing_severity_1)
+            ),
         ),
     )
 
@@ -208,7 +260,13 @@ def _patient_to_dict(patient: Patient) -> dict[str, Any]:
 
 
 def _patient_from_dict(raw: dict[str, Any]) -> Patient:
-    """Reconstruye un Paciente desde un diccionario JSON o fila CSV."""
+    """Reconstruye un Paciente desde un diccionario JSON o fila CSV validando campos."""
+    for field_name in _CSV_REQUIRED_FIELDS:
+        if field_name not in raw or raw[field_name] is None or raw[field_name] == "":
+            raise ValueError(
+                f"Falta el campo obligatorio '{field_name}' al cargar un Paciente."
+            )
+
     raw_actual = raw.get("actual_duration")
     actual_duration: int | None
     if raw_actual is None or raw_actual == "":
@@ -231,19 +289,41 @@ def _metadata_dict(scenario: Scenario) -> dict[str, Any]:
         "name": scenario.name,
         "profile": scenario.profile,
         "seed": scenario.seed,
-        "config": _config_to_dict(scenario.config),
+        "config": asdict(scenario.config),
     }
+
+
+def _scenario_from_metadata(
+    metadata: dict[str, Any] | None,
+    patients: tuple[Patient, ...],
+    default_name: str,
+) -> Scenario:
+    """Reconstruye un Scenario a partir de metadatos opcionales y la lista de Pacientes."""
+    if metadata is None:
+        return Scenario(
+            name=default_name,
+            config=HospitalConfig(),
+            patients=patients,
+            profile=None,
+            seed=None,
+        )
+
+    return Scenario(
+        name=str(metadata.get("name", default_name)),
+        config=(
+            _config_from_dict(metadata["config"])
+            if "config" in metadata and metadata["config"] is not None
+            else HospitalConfig()
+        ),
+        patients=patients,
+        profile=_parse_profile(metadata.get("profile")),
+        seed=None if metadata.get("seed") is None else int(metadata["seed"]),
+    )
 
 
 def save_scenario(scenario: Scenario, path: str | Path) -> Path:
     """Guarda un escenario en formato JSON (.json) o CSV (.csv) sin pérdida."""
-    target = Path(path)
-    suffix = target.suffix.lower()
-    if suffix not in (".json", ".csv"):
-        raise ValueError(
-            f"Formato de escenario no soportado '{suffix}'. Usa .json o .csv."
-        )
-
+    target, suffix = _validate_scenario_path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
 
     if suffix == ".json":
@@ -268,72 +348,45 @@ def save_scenario(scenario: Scenario, path: str | Path) -> Path:
     )
     writer.writeheader()
     for patient in scenario.patients:
-        writer.writerow(
-            {
-                "patient_id": patient.patient_id,
-                "arrival_tick": patient.arrival_tick,
-                "severity": patient.severity,
-                "nominal_duration": patient.nominal_duration,
-                "actual_duration": (
-                    "" if patient.actual_duration is None else patient.actual_duration
-                ),
-            }
-        )
+        writer.writerow(_patient_to_dict(patient))
     target.write_text(buffer.getvalue(), encoding="utf-8")
     return target
 
 
 def load_scenario(path: str | Path) -> Scenario:
     """Carga un escenario desde formato JSON (.json) o CSV (.csv)."""
-    source = Path(path)
-    suffix = source.suffix.lower()
-    if suffix not in (".json", ".csv"):
-        raise ValueError(
-            f"Formato de escenario no soportado '{suffix}'. Usa .json o .csv."
-        )
+    source, suffix = _validate_scenario_path(path)
 
     if suffix == ".json":
         raw = json.loads(source.read_text(encoding="utf-8"))
-        return Scenario(
-            name=str(raw.get("name", source.stem)),
-            config=_config_from_dict(raw["config"]) if "config" in raw else HospitalConfig(),
-            patients=tuple(_patient_from_dict(item) for item in raw["patients"]),
-            profile=_parse_profile(raw.get("profile")),
-            seed=None if raw.get("seed") is None else int(raw["seed"]),
-        )
+        patients = tuple(_patient_from_dict(item) for item in raw["patients"])
+        return _scenario_from_metadata(raw, patients, default_name=source.stem)
 
-    # Formato CSV (admite cabecera de metadatos comentada o CSV plano manual)
+    # Formato CSV: solo se interpretan líneas '#' antes de la cabecera de columnas
     lines = source.read_text(encoding="utf-8").splitlines()
     metadata: dict[str, Any] | None = None
     data_lines: list[str] = []
+    header_seen = False
     for line in lines:
-        if line.startswith(_CSV_METADATA_PREFIX):
-            metadata = json.loads(line[len(_CSV_METADATA_PREFIX) :])
-        elif line.lstrip().startswith("#") or not line.strip():
-            continue
-        else:
+        if not header_seen:
+            if line.startswith(_CSV_METADATA_PREFIX):
+                metadata = json.loads(line[len(_CSV_METADATA_PREFIX) :])
+                continue
+            if line.lstrip().startswith("#") or not line.strip():
+                continue
+            header_seen = True
+            data_lines.append(line)
+        elif line.strip():
             data_lines.append(line)
 
     reader = csv.DictReader(data_lines)
-    patients = tuple(_patient_from_dict(row) for row in reader)
-
-    if metadata is None:
-        return Scenario(
-            name=source.stem,
-            config=HospitalConfig(),
-            patients=patients,
-            profile=None,
-            seed=None,
+    if reader.fieldnames is None or not set(_CSV_REQUIRED_FIELDS).issubset(
+        set(reader.fieldnames)
+    ):
+        raise ValueError(
+            "El archivo CSV debe incluir las columnas obligatorias: "
+            + ", ".join(_CSV_REQUIRED_FIELDS)
         )
 
-    return Scenario(
-        name=str(metadata.get("name", source.stem)),
-        config=(
-            _config_from_dict(metadata["config"])
-            if "config" in metadata
-            else HospitalConfig()
-        ),
-        patients=patients,
-        profile=_parse_profile(metadata.get("profile")),
-        seed=None if metadata.get("seed") is None else int(metadata["seed"]),
-    )
+    patients = tuple(_patient_from_dict(row) for row in reader)
+    return _scenario_from_metadata(metadata, patients, default_name=source.stem)
