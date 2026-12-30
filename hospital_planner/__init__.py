@@ -1,6 +1,7 @@
 """Paquete principal del Planificador y Simulador de Bloque Quirúrgico y Triaje."""
 
 from hospital_planner.cost import (
+    BufferStepCost,
     buffer_step_cost,
     closing_penalty,
     waiting_step_cost,
@@ -25,6 +26,7 @@ from hospital_planner.simulator import run_simulation
 __all__ = [
     "Action",
     "AssignmentRecord",
+    "BufferStepCost",
     "BufferTarget",
     "CostBreakdown",
     "CostWeights",

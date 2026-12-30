@@ -23,7 +23,7 @@ class Planner(Protocol):
 
 
 class GreedyPlanner:
-    """Política ingenua de referencia: admite por prioridad 3 > 2 > 1 sin Buffer."""
+    """Política ingenua de referencia: admite por Gravedad 3 > 2 > 1 sin Buffer."""
 
     @property
     def name(self) -> str:

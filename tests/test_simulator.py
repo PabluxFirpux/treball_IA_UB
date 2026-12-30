@@ -169,10 +169,10 @@ def test_exact_waiting_buffer_and_closing_overtime_costs() -> None:
         cost_weights=weights,
     )
     # t=0: llegan P1 (G3, dur=4) y P2 (G3, dur=2) y P3 (G1, dur=2)
-    # - P1 entra en OR en t=0 (end=4 -> en horas extra al cierre t=3)
+    # - P1 entra en Quirófano en t=0 (end=4 -> en horas extra al cierre t=3)
     # - P3 entra en Box en t=0 (end=2 -> completa en t=2)
     # - P2 espera en t=0, t=1, t=2 (3 ticks de espera G3 -> 3*50 = 150) y queda no atendido al cierre (+100)
-    # - Buffer OR: violado en t=0, t=1, t=2 (3 * 8 = 24)
+    # - Buffer Quirófano: violado en t=0, t=1, t=2 (3 * 8 = 24)
     # - Buffer Box: violado en t=0, t=1 (2 * 3 = 6); en t=2 el Box queda libre con 1 Doctor libre -> OK
     # - Cierre horas extra: P1 (G3) -> +100
     # Total esperado: 150 + 24 + 6 + 100 + 100 = 380.0

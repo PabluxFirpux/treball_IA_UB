@@ -67,20 +67,11 @@ def format_simulation_summary(result: SimulationResult) -> str:
             f"En horas extra: {len(result.overtime_patient_ids)}"
         ),
         "Esperas por Gravedad (ticks acumulados / media / máxima):",
-        (
-            f"  Gravedad 3: {result.wait_ticks_by_severity[3]} / "
-            f"{result.mean_wait_by_severity[3]:.2f} / "
-            f"{result.max_wait_by_severity[3]}"
-        ),
-        (
-            f"  Gravedad 2: {result.wait_ticks_by_severity[2]} / "
-            f"{result.mean_wait_by_severity[2]:.2f} / "
-            f"{result.max_wait_by_severity[2]}"
-        ),
-        (
-            f"  Gravedad 1: {result.wait_ticks_by_severity[1]} / "
-            f"{result.mean_wait_by_severity[1]:.2f} / "
-            f"{result.max_wait_by_severity[1]}"
+        *(
+            f"  Gravedad {sev}: {result.wait_ticks_by_severity[sev]} / "
+            f"{result.mean_wait_by_severity[sev]:.2f} / "
+            f"{result.max_wait_by_severity[sev]}"
+            for sev in (3, 2, 1)
         ),
         (
             f"Violaciones de Buffer: Quirófano={result.buffer_operating_room_violations} | "
@@ -181,7 +172,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--buffer-penalties",
         type=float,
         nargs=2,
-        metavar=("OR", "BOX"),
+        metavar=("QUIROFANO", "BOX"),
         default=[8.0, 3.0],
         help="Penalización por tick sin Buffer de Quirófano y Box (por defecto: 8 3).",
     )

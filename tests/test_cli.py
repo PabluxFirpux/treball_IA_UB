@@ -103,6 +103,39 @@ def test_cli_simulate_cost_changes_with_custom_weights_and_resources(
     )
     assert wide_cost < tight_cost
 
+    # Duplicar todos los pesos de coste por flags de CLI debe duplicar exactamente el coste total
+    main(
+        [
+            "simulate",
+            "--operating-rooms",
+            "1",
+            "--boxes",
+            "1",
+            "--doctors",
+            "1",
+            "--ticks",
+            "12",
+            "--wait-weights",
+            "100",
+            "20",
+            "2",
+            "--buffer-penalties",
+            "16",
+            "6",
+            "--closing-weights",
+            "200",
+            "60",
+            "10",
+        ]
+    )
+    doubled_out = capsys.readouterr().out
+    doubled_cost = float(
+        [line for line in doubled_out.splitlines() if "Coste total:" in line][0]
+        .split("Coste total:")[1]
+        .strip()
+    )
+    assert doubled_cost == tight_cost * 2.0
+
 
 def test_cli_module_invocation_via_subprocess() -> None:
     """Verifica la ejecución real de `python -m hospital_planner simulate`."""

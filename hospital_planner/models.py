@@ -44,19 +44,19 @@ class CostWeights:
 
     def wait_weight(self, severity: Severity) -> float:
         """Devuelve la penalización por tick de espera según la Gravedad."""
-        if severity == 3:
-            return self.wait_severity_3
-        if severity == 2:
-            return self.wait_severity_2
-        return self.wait_severity_1
+        return {
+            3: self.wait_severity_3,
+            2: self.wait_severity_2,
+            1: self.wait_severity_1,
+        }[severity]
 
     def closing_weight(self, severity: Severity) -> float:
         """Devuelve la penalización de cierre/horas extra según la Gravedad."""
-        if severity == 3:
-            return self.closing_severity_3
-        if severity == 2:
-            return self.closing_severity_2
-        return self.closing_severity_1
+        return {
+            3: self.closing_severity_3,
+            2: self.closing_severity_2,
+            1: self.closing_severity_1,
+        }[severity]
 
 
 @dataclass(frozen=True)
@@ -158,8 +158,8 @@ class HospitalState:
     """Estado canónico observable por el planificador en un tick de la Jornada.
 
     Los tiempos restantes de Quirófanos y Boxes se almacenan ordenados para
-    eliminar simetrías entre salas idénticas y nunca exponen duraciones reales
-    ocultas.
+    eliminar simetrías entre Quirófanos o Boxes idénticos y nunca exponen
+    duraciones reales ocultas.
     """
 
     tick: int

@@ -3,8 +3,26 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 from hospital_planner.models import CostWeights, HospitalConfig, Severity
+
+SEVERITIES: tuple[Severity, ...] = (3, 2, 1)
+
+
+@dataclass(frozen=True)
+class BufferStepCost:
+    """Resultado de evaluar las penalizaciones blandas de Buffer en un tick."""
+
+    operating_room_cost: float
+    box_cost: float
+    operating_room_violated: bool
+    box_violated: bool
+
+    @property
+    def total_cost(self) -> float:
+        """Suma de las penalizaciones de Buffer de Quirófano y Box."""
+        return self.operating_room_cost + self.box_cost
 
 
 def waiting_step_cost(
@@ -13,9 +31,8 @@ def waiting_step_cost(
 ) -> tuple[float, dict[Severity, float]]:
     """Calcula el coste de espera de un tick desglosado por Gravedad."""
     by_severity: dict[Severity, float] = {
-        3: waiting_by_severity.get(3, 0) * weights.wait_severity_3,
-        2: waiting_by_severity.get(2, 0) * weights.wait_severity_2,
-        1: waiting_by_severity.get(1, 0) * weights.wait_severity_1,
+        sev: waiting_by_severity.get(sev, 0) * weights.wait_weight(sev)
+        for sev in SEVERITIES
     }
     return sum(by_severity.values()), by_severity
 
@@ -25,11 +42,8 @@ def buffer_step_cost(
     free_boxes: int,
     free_doctors: int,
     config: HospitalConfig,
-) -> tuple[float, float, bool, bool]:
-    """Evalúa las violaciones blandas de Buffer en un tick.
-
-    Devuelve ``(coste_buffer_or, coste_buffer_box, violado_or, violado_box)``.
-    """
+) -> BufferStepCost:
+    """Evalúa las violaciones blandas de Buffer de Quirófano y Box en un tick."""
     target = config.buffer_target
     weights = config.cost_weights
 
@@ -51,9 +65,25 @@ def buffer_step_cost(
             or free_doctors < needed_box_doctors
         )
 
-    or_cost = weights.buffer_operating_room_penalty if or_violated else 0.0
-    box_cost = weights.buffer_box_penalty if box_violated else 0.0
-    return or_cost, box_cost, or_violated, box_violated
+    return BufferStepCost(
+        operating_room_cost=(
+            weights.buffer_operating_room_penalty if or_violated else 0.0
+        ),
+        box_cost=weights.buffer_box_penalty if box_violated else 0.0,
+        operating_room_violated=or_violated,
+        box_violated=box_violated,
+    )
+
+
+def _weighted_closing_sum(
+    counts_by_severity: Mapping[Severity, int],
+    weights: CostWeights,
+) -> float:
+    """Suma ponderada de penalizaciones de cierre por Gravedad."""
+    return sum(
+        counts_by_severity.get(sev, 0) * weights.closing_weight(sev)
+        for sev in SEVERITIES
+    )
 
 
 def closing_penalty(
@@ -65,14 +95,7 @@ def closing_penalty(
 
     Devuelve ``(coste_no_atendidos, coste_horas_extra)``.
     """
-    unattended_cost = (
-        unattended_by_severity.get(3, 0) * weights.closing_severity_3
-        + unattended_by_severity.get(2, 0) * weights.closing_severity_2
-        + unattended_by_severity.get(1, 0) * weights.closing_severity_1
+    return (
+        _weighted_closing_sum(unattended_by_severity, weights),
+        _weighted_closing_sum(overtime_by_severity, weights),
     )
-    overtime_cost = (
-        overtime_by_severity.get(3, 0) * weights.closing_severity_3
-        + overtime_by_severity.get(2, 0) * weights.closing_severity_2
-        + overtime_by_severity.get(1, 0) * weights.closing_severity_1
-    )
-    return unattended_cost, overtime_cost
