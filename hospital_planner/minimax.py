@@ -13,16 +13,18 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 import time
+from typing import NamedTuple
 
 from hospital_planner._canonical import (
     BoxSlot,
     CanonicalState,
     advance_rooms,
+    apply_action_step,
     generate_valid_actions,
     leaf_heuristic_cost,
+    shift_end_closing_cost,
     validate_nominal_durations,
 )
-from hospital_planner.cost import buffer_step_cost, closing_penalty, waiting_step_cost
 from hospital_planner.models import (
     Action,
     HospitalConfig,
@@ -47,6 +49,14 @@ class _PreparedAction:
     action: Action
     post_state: CanonicalState
     immediate_cost: float
+
+
+class _AdversaryEvent(NamedTuple):
+    """Evento discreto elegible por el nodo adversarial Min."""
+
+    progress: int
+    arrival_severity_3: int
+    budget_cost: int
 
 
 class MinimaxPlanner:
@@ -107,20 +117,6 @@ class MinimaxPlanner:
         start_time = time.perf_counter()
         self.decisions_made += 1
 
-        if (
-            state.waiting_severity_3 == 0
-            and state.waiting_severity_2 == 0
-            and state.waiting_severity_1 == 0
-        ):
-            elapsed = time.perf_counter() - start_time
-            self.last_nodes_evaluated = 1
-            self.last_alpha_beta_prunes = 0
-            self.last_decision_time_seconds = elapsed
-            self.last_root_utility = 0.0
-            self.total_nodes_evaluated += 1
-            self.total_planning_time_seconds += elapsed
-            return Action()
-
         root = CanonicalState(
             tick=state.tick,
             operating_room_remaining=tuple(sorted(state.operating_room_remaining)),
@@ -175,48 +171,8 @@ class MinimaxPlanner:
         """Genera y ordena las acciones factibles por menor coste inmediato y mayor Gravedad."""
         prepared: list[_PreparedAction] = []
         for action in generate_valid_actions(state, config):
-            post_or = list(state.operating_room_remaining)
-            if action.admit_severity_3 > 0:
-                post_or.extend([self._nominal_durations[3]] * action.admit_severity_3)
-
-            post_box = list(state.box_remaining)
-            if action.admit_severity_2 > 0:
-                post_box.extend(
-                    [BoxSlot(self._nominal_durations[2], 2)] * action.admit_severity_2
-                )
-            if action.admit_severity_1 > 0:
-                post_box.extend(
-                    [BoxSlot(self._nominal_durations[1], 1)] * action.admit_severity_1
-                )
-
-            post_w3 = state.waiting_3 - action.admit_severity_3
-            post_w2 = state.waiting_2 - action.admit_severity_2
-            post_w1 = state.waiting_1 - action.admit_severity_1
-
-            post_waiting: dict[Severity, int] = {3: post_w3, 2: post_w2, 1: post_w1}
-            step_wait_cost, _ = waiting_step_cost(post_waiting, config.cost_weights)
-
-            busy_or = len(post_or)
-            busy_boxes = len(post_box)
-            used_doctors = (
-                busy_or * config.doctors_per_operating_room
-                + busy_boxes * config.doctors_per_box
-            )
-            buf_eval = buffer_step_cost(
-                free_operating_rooms=config.operating_rooms - busy_or,
-                free_boxes=config.boxes - busy_boxes,
-                free_doctors=config.doctors - used_doctors,
-                config=config,
-            )
-            immediate_cost = step_wait_cost + buf_eval.total_cost
-
-            post_state = CanonicalState(
-                tick=state.tick + 1,
-                operating_room_remaining=tuple(post_or),
-                box_remaining=tuple(post_box),
-                waiting_3=post_w3,
-                waiting_2=post_w2,
-                waiting_1=post_w1,
+            post_state, immediate_cost = apply_action_step(
+                state, action, config, self._nominal_durations
             )
             prepared.append(
                 _PreparedAction(
@@ -297,56 +253,40 @@ class MinimaxPlanner:
         has_active_rooms = bool(post_or or post_box)
         is_shift_end = post_state.tick >= config.shift_ticks
 
-        # Eventos discretos ordenados de peor a mejor para maximizar podas Alfa-Beta:
-        # (progress, arrival_severity_3, budget_cost)
-        events: list[tuple[int, int, int]] = []
+        # Eventos discretos ordenados de peor a mejor para maximizar podas Alfa-Beta
+        events: list[_AdversaryEvent] = []
         if is_shift_end:
             if remaining_budget > 0 and has_active_rooms:
-                events.append((0, 0, 1))  # Prolongación en el cierre (horas extra)
-            events.append((1, 0, 0))  # Evolución nominal
+                events.append(_AdversaryEvent(progress=0, arrival_severity_3=0, budget_cost=1))
+            events.append(_AdversaryEvent(progress=1, arrival_severity_3=0, budget_cost=0))
         else:
             if remaining_budget > 0:
-                events.append((1, 1, 1))  # Llegada imprevista de Gravedad 3
+                events.append(_AdversaryEvent(progress=1, arrival_severity_3=1, budget_cost=1))
                 if has_active_rooms:
-                    events.append((0, 0, 1))  # Prolongación de atención en curso
-            events.append((1, 0, 0))  # Evolución nominal
+                    events.append(_AdversaryEvent(progress=0, arrival_severity_3=0, budget_cost=1))
+            events.append(_AdversaryEvent(progress=1, arrival_severity_3=0, budget_cost=0))
 
         best_min = float("inf")
         last_idx = len(events) - 1
 
-        for idx, (progress, arr_3, budget_cost) in enumerate(events):
-            next_or, next_box = advance_rooms(post_or, post_box, progress)
+        for idx, event in enumerate(events):
+            next_or, next_box = advance_rooms(post_or, post_box, event.progress)
 
             if is_shift_end:
-                unattended: dict[Severity, int] = {
-                    3: post_state.waiting_3,
-                    2: post_state.waiting_2,
-                    1: post_state.waiting_1,
-                }
-                overtime: dict[Severity, int] = {
-                    3: len(next_or),
-                    2: sum(1 for slot in next_box if slot.severity == 2),
-                    1: sum(1 for slot in next_box if slot.severity == 1),
-                }
-                unatt_cost, over_cost = closing_penalty(
-                    unattended_by_severity=unattended,
-                    overtime_by_severity=overtime,
-                    weights=config.cost_weights,
-                )
-                value = -(unatt_cost + over_cost)
+                value = -shift_end_closing_cost(post_state, next_or, next_box, config)
             else:
                 next_state = CanonicalState(
                     tick=post_state.tick,
                     operating_room_remaining=next_or,
                     box_remaining=next_box,
-                    waiting_3=post_state.waiting_3 + arr_3,
+                    waiting_3=post_state.waiting_3 + event.arrival_severity_3,
                     waiting_2=post_state.waiting_2,
                     waiting_1=post_state.waiting_1,
                 )
                 value = self._max_value(
                     state=next_state,
                     remaining_depth=remaining_depth,
-                    remaining_budget=remaining_budget - budget_cost,
+                    remaining_budget=remaining_budget - event.budget_cost,
                     alpha=alpha,
                     beta=beta,
                     ctx=ctx,

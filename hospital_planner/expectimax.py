@@ -17,11 +17,12 @@ from hospital_planner._canonical import (
     BoxSlot,
     CanonicalState,
     advance_rooms,
+    apply_action_step,
     generate_valid_actions,
     leaf_heuristic_cost,
+    shift_end_closing_cost,
     validate_nominal_durations,
 )
-from hospital_planner.cost import buffer_step_cost, closing_penalty, waiting_step_cost
 from hospital_planner.models import (
     Action,
     HospitalConfig,
@@ -254,49 +255,8 @@ class ExpectimaxPlanner:
         ctx: _EvalContext,
     ) -> float:
         """Aplica una acción en el nodo Max y delega la transición aleatoria al nodo Chance."""
-        config = ctx.config
-        post_or = list(state.operating_room_remaining)
-        if action.admit_severity_3 > 0:
-            post_or.extend([self._nominal_durations[3]] * action.admit_severity_3)
-
-        post_box = list(state.box_remaining)
-        if action.admit_severity_2 > 0:
-            post_box.extend(
-                [BoxSlot(self._nominal_durations[2], 2)] * action.admit_severity_2
-            )
-        if action.admit_severity_1 > 0:
-            post_box.extend(
-                [BoxSlot(self._nominal_durations[1], 1)] * action.admit_severity_1
-            )
-
-        post_w3 = state.waiting_3 - action.admit_severity_3
-        post_w2 = state.waiting_2 - action.admit_severity_2
-        post_w1 = state.waiting_1 - action.admit_severity_1
-
-        post_waiting: dict[Severity, int] = {3: post_w3, 2: post_w2, 1: post_w1}
-        step_wait_cost, _ = waiting_step_cost(post_waiting, config.cost_weights)
-
-        busy_or = len(post_or)
-        busy_boxes = len(post_box)
-        used_doctors = (
-            busy_or * config.doctors_per_operating_room
-            + busy_boxes * config.doctors_per_box
-        )
-        buf_eval = buffer_step_cost(
-            free_operating_rooms=config.operating_rooms - busy_or,
-            free_boxes=config.boxes - busy_boxes,
-            free_doctors=config.doctors - used_doctors,
-            config=config,
-        )
-        immediate_cost = step_wait_cost + buf_eval.total_cost
-
-        post_state = CanonicalState(
-            tick=state.tick + 1,
-            operating_room_remaining=tuple(post_or),
-            box_remaining=tuple(post_box),
-            waiting_3=post_w3,
-            waiting_2=post_w2,
-            waiting_1=post_w1,
+        post_state, immediate_cost = apply_action_step(
+            state, action, ctx.config, self._nominal_durations
         )
         expected_future_utility = self._chance_value(
             post_state, remaining_depth - 1, ctx
@@ -328,22 +288,10 @@ class ExpectimaxPlanner:
             next_or, next_box = advance_rooms(post_or, post_box, progress)
 
             if is_shift_end:
-                unattended: dict[Severity, int] = {
-                    3: post_state.waiting_3,
-                    2: post_state.waiting_2,
-                    1: post_state.waiting_1,
-                }
-                overtime: dict[Severity, int] = {
-                    3: len(next_or),
-                    2: sum(1 for slot in next_box if slot.severity == 2),
-                    1: sum(1 for slot in next_box if slot.severity == 1),
-                }
-                unatt_cost, over_cost = closing_penalty(
-                    unattended_by_severity=unattended,
-                    overtime_by_severity=overtime,
-                    weights=config.cost_weights,
+                closing_cost = shift_end_closing_cost(
+                    post_state, next_or, next_box, config
                 )
-                expected_utility += dur_prob * -(unatt_cost + over_cost)
+                expected_utility += dur_prob * -closing_cost
                 continue
 
             for arr_3, arr_2, arr_prob in self._arrival_outcomes:

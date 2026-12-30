@@ -250,3 +250,35 @@ def test_minimax_alpha_beta_full_simulation_equivalence_and_pruning_gain() -> No
     assert plain_planner.total_alpha_beta_prunes == 0
     assert ab_planner.total_alpha_beta_prunes > 0
     assert ab_planner.total_nodes_evaluated < plain_planner.total_nodes_evaluated
+
+
+def test_minimax_reports_exact_root_utility_even_when_queues_are_empty() -> None:
+    """Con colas vacías pero salas activas rompiendo Buffer, `last_root_utility` refleja el coste real."""
+    config = HospitalConfig(
+        operating_rooms=1,
+        boxes=1,
+        doctors=1,
+        shift_ticks=4,
+        buffer_target=BufferTarget(min_free_operating_rooms=1, min_free_boxes=1),
+        cost_weights=CostWeights(
+            buffer_operating_room_penalty=8.0,
+            buffer_box_penalty=3.0,
+        ),
+    )
+    # Último tick (t=3), 1 Quirófano ocupado con rem=1 y colas vacías:
+    # rompe ambos Buffers (8 + 3 = 11); con budget=0 acaba en cierre sin horas extra -> utilidad -11.0.
+    state = HospitalState(
+        tick=3,
+        operating_room_remaining=(1,),
+        box_remaining=(),
+        waiting_severity_3=0,
+        waiting_severity_2=0,
+        waiting_severity_1=0,
+    )
+    planner = MinimaxPlanner(depth=1, adversary_budget=0)
+    action = planner.choose_action(state, config)
+
+    assert action.admit_severity_3 == 0
+    assert action.admit_severity_2 == 0
+    assert action.admit_severity_1 == 0
+    assert planner.last_root_utility == pytest.approx(-11.0)

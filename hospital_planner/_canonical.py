@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import heapq
 from typing import NamedTuple
 
+from hospital_planner.cost import buffer_step_cost, closing_penalty, waiting_step_cost
 from hospital_planner.models import Action, HospitalConfig, Severity
 
 DEFAULT_NOMINAL_DURATIONS: dict[Severity, int] = {3: 4, 2: 3, 1: 2}
@@ -224,3 +225,81 @@ def leaf_heuristic_cost(
                     heapq.heappush(doctor_ready, finish)
 
     return cost
+
+
+def apply_action_step(
+    state: CanonicalState,
+    action: Action,
+    config: HospitalConfig,
+    nominal_durations: Mapping[Severity, int],
+) -> tuple[CanonicalState, float]:
+    """Aplica una acción válida y devuelve el estado posterior y su coste inmediato."""
+    post_or = list(state.operating_room_remaining)
+    if action.admit_severity_3 > 0:
+        post_or.extend([nominal_durations[3]] * action.admit_severity_3)
+
+    post_box = list(state.box_remaining)
+    if action.admit_severity_2 > 0:
+        post_box.extend(
+            [BoxSlot(nominal_durations[2], 2)] * action.admit_severity_2
+        )
+    if action.admit_severity_1 > 0:
+        post_box.extend(
+            [BoxSlot(nominal_durations[1], 1)] * action.admit_severity_1
+        )
+
+    post_w3 = state.waiting_3 - action.admit_severity_3
+    post_w2 = state.waiting_2 - action.admit_severity_2
+    post_w1 = state.waiting_1 - action.admit_severity_1
+
+    post_waiting: dict[Severity, int] = {3: post_w3, 2: post_w2, 1: post_w1}
+    step_wait_cost, _ = waiting_step_cost(post_waiting, config.cost_weights)
+
+    busy_or = len(post_or)
+    busy_boxes = len(post_box)
+    used_doctors = (
+        busy_or * config.doctors_per_operating_room
+        + busy_boxes * config.doctors_per_box
+    )
+    buf_eval = buffer_step_cost(
+        free_operating_rooms=config.operating_rooms - busy_or,
+        free_boxes=config.boxes - busy_boxes,
+        free_doctors=config.doctors - used_doctors,
+        config=config,
+    )
+    immediate_cost = step_wait_cost + buf_eval.total_cost
+
+    post_state = CanonicalState(
+        tick=state.tick + 1,
+        operating_room_remaining=tuple(post_or),
+        box_remaining=tuple(post_box),
+        waiting_3=post_w3,
+        waiting_2=post_w2,
+        waiting_1=post_w1,
+    )
+    return post_state, immediate_cost
+
+
+def shift_end_closing_cost(
+    post_state: CanonicalState,
+    next_or: tuple[int, ...],
+    next_box: tuple[BoxSlot, ...],
+    config: HospitalConfig,
+) -> float:
+    """Calcula la penalización total de cierre (no atendidos y horas extra) al fin de Jornada."""
+    unattended: dict[Severity, int] = {
+        3: post_state.waiting_3,
+        2: post_state.waiting_2,
+        1: post_state.waiting_1,
+    }
+    overtime: dict[Severity, int] = {
+        3: len(next_or),
+        2: sum(1 for slot in next_box if slot.severity == 2),
+        1: sum(1 for slot in next_box if slot.severity == 1),
+    }
+    unatt_cost, over_cost = closing_penalty(
+        unattended_by_severity=unattended,
+        overtime_by_severity=overtime,
+        weights=config.cost_weights,
+    )
+    return unatt_cost + over_cost
