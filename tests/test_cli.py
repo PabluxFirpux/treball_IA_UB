@@ -269,3 +269,40 @@ def test_cli_simulate_supports_ucs_and_astar_with_horizon(
     assert f"Política: {policy}" in out
     assert "Coste total:" in out
 
+
+
+def test_cli_simulate_supports_expectimax_with_depth_and_probabilities(
+    capsys,
+) -> None:
+    """`simulate` admite la política `expectimax` con parámetros de profundidad y probabilidades."""
+    exit_code = main(
+        [
+            "simulate",
+            "--policy",
+            "expectimax",
+            "--depth",
+            "2",
+            "--duration-probs",
+            "0.25",
+            "0.50",
+            "0.25",
+            "--arrival-prob-g3",
+            "0.20",
+            "--arrival-prob-g2",
+            "0.30",
+            "--operating-rooms",
+            "2",
+            "--boxes",
+            "3",
+            "--doctors",
+            "4",
+            "--ticks",
+            "12",
+        ]
+    )
+
+    assert exit_code == 0
+    out = capsys.readouterr().out
+    assert "Resumen de simulación" in out
+    assert "Política: expectimax" in out
+    assert "Coste total:" in out

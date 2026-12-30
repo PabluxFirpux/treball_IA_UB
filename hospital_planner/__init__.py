@@ -6,6 +6,10 @@ from hospital_planner.cost import (
     closing_penalty,
     waiting_step_cost,
 )
+from hospital_planner.expectimax import (
+    DurationVariationProbs,
+    ExpectimaxPlanner,
+)
 from hospital_planner.models import (
     Action,
     AssignmentRecord,
@@ -46,6 +50,8 @@ __all__ = [
     "BufferTarget",
     "CostBreakdown",
     "CostWeights",
+    "DurationVariationProbs",
+    "ExpectimaxPlanner",
     "GreedyPlanner",
     "HospitalConfig",
     "HospitalState",

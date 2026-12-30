@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 
+from hospital_planner.expectimax import DurationVariationProbs, ExpectimaxPlanner
 from hospital_planner.models import (
     BufferTarget,
     CostWeights,
@@ -40,7 +41,14 @@ def build_default_scenario() -> list[Patient]:
     ]
 
 
-def _resolve_planner(policy: str, horizon: int = 4) -> Planner:
+def _resolve_planner(
+    policy: str,
+    horizon: int = 4,
+    depth: int = 2,
+    duration_probs: tuple[float, float, float] | None = None,
+    arrival_prob_g3: float = 0.15,
+    arrival_prob_g2: float = 0.25,
+) -> Planner:
     """Devuelve la instancia de planificador correspondiente al nombre dado."""
     if policy == "greedy":
         return GreedyPlanner()
@@ -48,6 +56,18 @@ def _resolve_planner(policy: str, horizon: int = 4) -> Planner:
         return UCSPlanner(horizon=horizon)
     if policy == "astar":
         return AStarPlanner(horizon=horizon)
+    if policy == "expectimax":
+        probs = (
+            DurationVariationProbs(*duration_probs)
+            if duration_probs is not None
+            else DurationVariationProbs()
+        )
+        return ExpectimaxPlanner(
+            depth=depth,
+            duration_probs=probs,
+            arrival_prob_severity_3=arrival_prob_g3,
+            arrival_prob_severity_2=arrival_prob_g2,
+        )
     raise ValueError(f"Política desconocida: {policy}")
 
 
@@ -297,7 +317,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sim_parser.add_argument(
         "--policy",
-        choices=["greedy", "ucs", "astar"],
+        choices=["greedy", "ucs", "astar", "expectimax"],
         default="greedy",
         help="Política planificadora a ejecutar (por defecto: greedy).",
     )
@@ -306,6 +326,32 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=4,
         help="Horizonte deslizante en ticks para políticas de búsqueda (por defecto: 4).",
+    )
+    sim_parser.add_argument(
+        "--depth",
+        type=int,
+        default=2,
+        help="Profundidad máxima de búsqueda para Expectimax (por defecto: 2).",
+    )
+    sim_parser.add_argument(
+        "--duration-probs",
+        type=float,
+        nargs=3,
+        metavar=("CORTA", "NOMINAL", "PROLONGADA"),
+        default=None,
+        help="Probabilidades de duración corta, nominal y prolongada (por defecto: 0.20 0.60 0.20).",
+    )
+    sim_parser.add_argument(
+        "--arrival-prob-g3",
+        type=float,
+        default=0.15,
+        help="Probabilidad por tick de llegada imprevista de Gravedad 3 en Expectimax (por defecto: 0.15).",
+    )
+    sim_parser.add_argument(
+        "--arrival-prob-g2",
+        type=float,
+        default=0.25,
+        help="Probabilidad por tick de llegada imprevista de Gravedad 2 en Expectimax (por defecto: 0.25).",
     )
     _add_hospital_config_args(sim_parser)
 
@@ -356,7 +402,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             config = _build_config_from_args(args)
             patients = build_default_scenario()
 
-        planner = _resolve_planner(args.policy, horizon=args.horizon)
+        duration_probs = (
+            (
+                args.duration_probs[0],
+                args.duration_probs[1],
+                args.duration_probs[2],
+            )
+            if args.duration_probs is not None
+            else None
+        )
+        planner = _resolve_planner(
+            args.policy,
+            horizon=args.horizon,
+            depth=args.depth,
+            duration_probs=duration_probs,
+            arrival_prob_g3=args.arrival_prob_g3,
+            arrival_prob_g2=args.arrival_prob_g2,
+        )
         result = run_simulation(config, patients, planner)
         print(format_simulation_summary(result))
         return 0
