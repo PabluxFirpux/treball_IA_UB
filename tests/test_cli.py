@@ -237,3 +237,35 @@ def test_cli_generate_creates_scenario_and_simulate_loads_and_overrides(
     assert "Boxes: 2" in override_out
     assert "Doctores: 2" in override_out
     assert "Jornada: 24 ticks" in override_out
+
+
+@pytest.mark.parametrize("policy", ["ucs", "astar"])
+def test_cli_simulate_supports_ucs_and_astar_with_horizon(
+    capsys,
+    policy: str,
+) -> None:
+    """`simulate` admite las políticas `ucs` y `astar` con `--horizon` configurable."""
+    exit_code = main(
+        [
+            "simulate",
+            "--policy",
+            policy,
+            "--horizon",
+            "3",
+            "--operating-rooms",
+            "2",
+            "--boxes",
+            "3",
+            "--doctors",
+            "4",
+            "--ticks",
+            "12",
+        ]
+    )
+
+    assert exit_code == 0
+    out = capsys.readouterr().out
+    assert "Resumen de simulación" in out
+    assert f"Política: {policy}" in out
+    assert "Coste total:" in out
+

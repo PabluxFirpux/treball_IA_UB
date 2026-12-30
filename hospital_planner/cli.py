@@ -20,6 +20,7 @@ from hospital_planner.scenarios import (
     load_scenario,
     save_scenario,
 )
+from hospital_planner.search import AStarPlanner, UCSPlanner
 from hospital_planner.simulator import run_simulation
 
 
@@ -39,10 +40,14 @@ def build_default_scenario() -> list[Patient]:
     ]
 
 
-def _resolve_planner(policy: str) -> Planner:
+def _resolve_planner(policy: str, horizon: int = 4) -> Planner:
     """Devuelve la instancia de planificador correspondiente al nombre dado."""
     if policy == "greedy":
         return GreedyPlanner()
+    if policy == "ucs":
+        return UCSPlanner(horizon=horizon)
+    if policy == "astar":
+        return AStarPlanner(horizon=horizon)
     raise ValueError(f"Política desconocida: {policy}")
 
 
@@ -292,9 +297,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sim_parser.add_argument(
         "--policy",
-        choices=["greedy"],
+        choices=["greedy", "ucs", "astar"],
         default="greedy",
         help="Política planificadora a ejecutar (por defecto: greedy).",
+    )
+    sim_parser.add_argument(
+        "--horizon",
+        type=int,
+        default=4,
+        help="Horizonte deslizante en ticks para políticas de búsqueda (por defecto: 4).",
     )
     _add_hospital_config_args(sim_parser)
 
@@ -345,7 +356,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             config = _build_config_from_args(args)
             patients = build_default_scenario()
 
-        planner = _resolve_planner(args.policy)
+        planner = _resolve_planner(args.policy, horizon=args.horizon)
         result = run_simulation(config, patients, planner)
         print(format_simulation_summary(result))
         return 0

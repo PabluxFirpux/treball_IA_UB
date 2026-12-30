@@ -29,9 +29,17 @@ from hospital_planner.scenarios import (
     load_scenario,
     save_scenario,
 )
+from hospital_planner.search import (
+    AStarPlanner,
+    OfflinePlanResult,
+    PathEstimate,
+    UCSPlanner,
+    plan_offline,
+)
 from hospital_planner.simulator import run_simulation
 
 __all__ = [
+    "AStarPlanner",
     "Action",
     "AssignmentRecord",
     "BufferStepCost",
@@ -41,6 +49,8 @@ __all__ = [
     "GreedyPlanner",
     "HospitalConfig",
     "HospitalState",
+    "OfflinePlanResult",
+    "PathEstimate",
     "Patient",
     "Planner",
     "ResourceKind",
@@ -50,10 +60,12 @@ __all__ = [
     "Severity",
     "SimulationResult",
     "TickSnapshot",
+    "UCSPlanner",
     "buffer_step_cost",
     "closing_penalty",
     "generate_scenario",
     "load_scenario",
+    "plan_offline",
     "run_simulation",
     "save_scenario",
     "waiting_step_cost",
