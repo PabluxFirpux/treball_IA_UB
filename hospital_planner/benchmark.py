@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 import csv
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 import json
 from pathlib import Path
 import time
@@ -43,6 +43,49 @@ DEFAULT_BENCHMARK_POLICIES: tuple[PolicyName, ...] = (
 
 
 @dataclass(frozen=True)
+class PlannerOptions:
+    """Parámetros compartidos de configuración para instanciar planificadores."""
+
+    horizon: int = 4
+    depth: int = 2
+    adversary_budget: int = 1
+    use_alpha_beta: bool = True
+    duration_probs: DurationVariationProbs = field(
+        default_factory=DurationVariationProbs
+    )
+    arrival_prob_severity_3: float = 0.15
+    arrival_prob_severity_2: float = 0.25
+
+
+def create_planner(
+    policy: PolicyName,
+    options: PlannerOptions | None = None,
+) -> Planner:
+    """Construye una instancia fresca de la política indicada con sus opciones."""
+    opts = options if options is not None else PlannerOptions()
+    if policy == "greedy":
+        return GreedyPlanner()
+    if policy == "ucs":
+        return UCSPlanner(horizon=opts.horizon)
+    if policy == "astar":
+        return AStarPlanner(horizon=opts.horizon)
+    if policy == "expectimax":
+        return ExpectimaxPlanner(
+            depth=opts.depth,
+            duration_probs=opts.duration_probs,
+            arrival_prob_severity_3=opts.arrival_prob_severity_3,
+            arrival_prob_severity_2=opts.arrival_prob_severity_2,
+        )
+    if policy == "minimax":
+        return MinimaxPlanner(
+            depth=opts.depth,
+            adversary_budget=opts.adversary_budget,
+            use_alpha_beta=opts.use_alpha_beta,
+        )
+    raise ValueError(f"Política desconocida: {policy}")
+
+
+@dataclass(frozen=True)
 class BenchmarkRunMetrics:
     """Métricas detalladas de una ejecución individual (escenario × semilla × política)."""
 
@@ -54,12 +97,12 @@ class BenchmarkRunMetrics:
     waiting_cost: float
     buffer_cost: float
     closing_cost: float
-    mean_wait_g3: float
-    mean_wait_g2: float
-    mean_wait_g1: float
-    max_wait_g3: int
-    max_wait_g2: int
-    max_wait_g1: int
+    mean_wait_severity_3: float
+    mean_wait_severity_2: float
+    mean_wait_severity_1: float
+    max_wait_severity_3: int
+    max_wait_severity_2: int
+    max_wait_severity_1: int
     operating_room_occupancy: float
     box_occupancy: float
     doctor_occupancy: float
@@ -88,26 +131,26 @@ class AggregatedPolicyMetrics:
     buffer_cost_std: float
     closing_cost_mean: float
     closing_cost_std: float
-    mean_wait_g3_mean: float
-    mean_wait_g3_std: float
-    mean_wait_g2_mean: float
-    mean_wait_g2_std: float
-    mean_wait_g1_mean: float
-    mean_wait_g1_std: float
-    max_wait_g3_mean: float
-    max_wait_g3_std: float
-    max_wait_g2_mean: float
-    max_wait_g2_std: float
-    max_wait_g1_mean: float
-    max_wait_g1_std: float
+    mean_wait_severity_3_mean: float
+    mean_wait_severity_3_std: float
+    mean_wait_severity_2_mean: float
+    mean_wait_severity_2_std: float
+    mean_wait_severity_1_mean: float
+    mean_wait_severity_1_std: float
+    max_wait_severity_3_mean: float
+    max_wait_severity_3_std: float
+    max_wait_severity_2_mean: float
+    max_wait_severity_2_std: float
+    max_wait_severity_1_mean: float
+    max_wait_severity_1_std: float
     operating_room_occupancy_mean: float
     operating_room_occupancy_std: float
     box_occupancy_mean: float
     box_occupancy_std: float
     doctor_occupancy_mean: float
     doctor_occupancy_std: float
-    buffer_or_violations_mean: float
-    buffer_or_violations_std: float
+    buffer_operating_room_violations_mean: float
+    buffer_operating_room_violations_std: float
     buffer_box_violations_mean: float
     buffer_box_violations_std: float
     nodes_expanded_mean: float
@@ -116,6 +159,15 @@ class AggregatedPolicyMetrics:
     alpha_beta_prunes_std: float
     compute_time_seconds_mean: float
     compute_time_seconds_std: float
+
+
+@dataclass(frozen=True)
+class RepresentativeRun:
+    """Simulación representativa de una política para generación de diagramas de Gantt."""
+
+    profile: str
+    seed: int | None
+    result: SimulationResult
 
 
 @dataclass(frozen=True)
@@ -129,40 +181,9 @@ class BenchmarkReport:
     runs: tuple[BenchmarkRunMetrics, ...]
     aggregated: tuple[AggregatedPolicyMetrics, ...]
     representative_results: dict[PolicyName, SimulationResult]
-
-
-def _create_planner(
-    policy: PolicyName,
-    *,
-    horizon: int,
-    depth: int,
-    adversary_budget: int,
-    use_alpha_beta: bool,
-    duration_probs: DurationVariationProbs,
-    arrival_prob_severity_3: float,
-    arrival_prob_severity_2: float,
-) -> Planner:
-    """Construye una instancia fresca de la política indicada."""
-    if policy == "greedy":
-        return GreedyPlanner()
-    if policy == "ucs":
-        return UCSPlanner(horizon=horizon)
-    if policy == "astar":
-        return AStarPlanner(horizon=horizon)
-    if policy == "expectimax":
-        return ExpectimaxPlanner(
-            depth=depth,
-            duration_probs=duration_probs,
-            arrival_prob_severity_3=arrival_prob_severity_3,
-            arrival_prob_severity_2=arrival_prob_severity_2,
-        )
-    if policy == "minimax":
-        return MinimaxPlanner(
-            depth=depth,
-            adversary_budget=adversary_budget,
-            use_alpha_beta=use_alpha_beta,
-        )
-    raise ValueError(f"Política desconocida para benchmark: {policy}")
+    representative_by_profile: dict[tuple[str, PolicyName], RepresentativeRun] = field(
+        default_factory=dict
+    )
 
 
 def _extract_search_metrics(planner: Planner) -> tuple[int, int]:
@@ -224,12 +245,12 @@ def _aggregate_runs(
             wait_mean, wait_std = _mean_std([r.waiting_cost for r in group])
             buf_mean, buf_std = _mean_std([r.buffer_cost for r in group])
             close_mean, close_std = _mean_std([r.closing_cost for r in group])
-            mw3_m, mw3_s = _mean_std([r.mean_wait_g3 for r in group])
-            mw2_m, mw2_s = _mean_std([r.mean_wait_g2 for r in group])
-            mw1_m, mw1_s = _mean_std([r.mean_wait_g1 for r in group])
-            xw3_m, xw3_s = _mean_std([r.max_wait_g3 for r in group])
-            xw2_m, xw2_s = _mean_std([r.max_wait_g2 for r in group])
-            xw1_m, xw1_s = _mean_std([r.max_wait_g1 for r in group])
+            mw3_m, mw3_s = _mean_std([r.mean_wait_severity_3 for r in group])
+            mw2_m, mw2_s = _mean_std([r.mean_wait_severity_2 for r in group])
+            mw1_m, mw1_s = _mean_std([r.mean_wait_severity_1 for r in group])
+            xw3_m, xw3_s = _mean_std([r.max_wait_severity_3 for r in group])
+            xw2_m, xw2_s = _mean_std([r.max_wait_severity_2 for r in group])
+            xw1_m, xw1_s = _mean_std([r.max_wait_severity_1 for r in group])
             or_m, or_s = _mean_std([r.operating_room_occupancy for r in group])
             box_m, box_s = _mean_std([r.box_occupancy for r in group])
             doc_m, doc_s = _mean_std([r.doctor_occupancy for r in group])
@@ -252,26 +273,26 @@ def _aggregate_runs(
                     buffer_cost_std=buf_std,
                     closing_cost_mean=close_mean,
                     closing_cost_std=close_std,
-                    mean_wait_g3_mean=mw3_m,
-                    mean_wait_g3_std=mw3_s,
-                    mean_wait_g2_mean=mw2_m,
-                    mean_wait_g2_std=mw2_s,
-                    mean_wait_g1_mean=mw1_m,
-                    mean_wait_g1_std=mw1_s,
-                    max_wait_g3_mean=xw3_m,
-                    max_wait_g3_std=xw3_s,
-                    max_wait_g2_mean=xw2_m,
-                    max_wait_g2_std=xw2_s,
-                    max_wait_g1_mean=xw1_m,
-                    max_wait_g1_std=xw1_s,
+                    mean_wait_severity_3_mean=mw3_m,
+                    mean_wait_severity_3_std=mw3_s,
+                    mean_wait_severity_2_mean=mw2_m,
+                    mean_wait_severity_2_std=mw2_s,
+                    mean_wait_severity_1_mean=mw1_m,
+                    mean_wait_severity_1_std=mw1_s,
+                    max_wait_severity_3_mean=xw3_m,
+                    max_wait_severity_3_std=xw3_s,
+                    max_wait_severity_2_mean=xw2_m,
+                    max_wait_severity_2_std=xw2_s,
+                    max_wait_severity_1_mean=xw1_m,
+                    max_wait_severity_1_std=xw1_s,
                     operating_room_occupancy_mean=or_m,
                     operating_room_occupancy_std=or_s,
                     box_occupancy_mean=box_m,
                     box_occupancy_std=box_s,
                     doctor_occupancy_mean=doc_m,
                     doctor_occupancy_std=doc_s,
-                    buffer_or_violations_mean=bor_m,
-                    buffer_or_violations_std=bor_s,
+                    buffer_operating_room_violations_mean=bor_m,
+                    buffer_operating_room_violations_std=bor_s,
                     buffer_box_violations_mean=bbox_m,
                     buffer_box_violations_std=bbox_s,
                     nodes_expanded_mean=nodes_m,
@@ -292,26 +313,49 @@ def run_benchmark(
     policies: Sequence[PolicyName] = DEFAULT_BENCHMARK_POLICIES,
     config: HospitalConfig | None = None,
     scenarios: Sequence[Scenario] | None = None,
-    horizon: int = 4,
-    depth: int = 2,
-    adversary_budget: int = 1,
-    use_alpha_beta: bool = True,
+    planner_options: PlannerOptions | None = None,
+    horizon: int | None = None,
+    depth: int | None = None,
+    adversary_budget: int | None = None,
+    use_alpha_beta: bool | None = None,
     duration_probs: DurationVariationProbs | None = None,
-    arrival_prob_severity_3: float = 0.15,
-    arrival_prob_severity_2: float = 0.25,
+    arrival_prob_severity_3: float | None = None,
+    arrival_prob_severity_2: float | None = None,
 ) -> BenchmarkReport:
     """Ejecuta una comparativa experimental multi-política y multi-semilla.
 
     Si se proporciona `scenarios`, se ejecutan directamente esos escenarios
     (ignorando `profiles` y `seeds`). En caso contrario, se generan escenarios
-    sintéticos reproducibles para cada combinación `(perfil, semilla)`.
+    sintéticos reproducibles para cada combinación única `(perfil, semilla)`.
     """
     if not policies:
         raise ValueError("Debe seleccionarse al menos una política para el benchmark")
 
-    effective_config = config if config is not None else HospitalConfig()
-    effective_probs = (
-        duration_probs if duration_probs is not None else DurationVariationProbs()
+    base_opts = planner_options if planner_options is not None else PlannerOptions()
+    effective_opts = PlannerOptions(
+        horizon=base_opts.horizon if horizon is None else horizon,
+        depth=base_opts.depth if depth is None else depth,
+        adversary_budget=(
+            base_opts.adversary_budget
+            if adversary_budget is None
+            else adversary_budget
+        ),
+        use_alpha_beta=(
+            base_opts.use_alpha_beta if use_alpha_beta is None else use_alpha_beta
+        ),
+        duration_probs=(
+            base_opts.duration_probs if duration_probs is None else duration_probs
+        ),
+        arrival_prob_severity_3=(
+            base_opts.arrival_prob_severity_3
+            if arrival_prob_severity_3 is None
+            else arrival_prob_severity_3
+        ),
+        arrival_prob_severity_2=(
+            base_opts.arrival_prob_severity_2
+            if arrival_prob_severity_2 is None
+            else arrival_prob_severity_2
+        ),
     )
 
     scenario_list: list[tuple[str, Scenario]] = []
@@ -321,6 +365,7 @@ def run_benchmark(
         for sc in scenarios:
             label = sc.profile if sc.profile is not None else sc.name
             scenario_list.append((label, sc))
+        effective_config = config if config is not None else scenarios[0].config
         profile_labels = tuple(dict.fromkeys(label for label, _ in scenario_list))
         seed_labels: tuple[int | None, ...] = tuple(
             dict.fromkeys(sc.seed for _, sc in scenario_list)
@@ -330,40 +375,41 @@ def run_benchmark(
             raise ValueError("Debe seleccionarse al menos un perfil para el benchmark")
         if not seeds:
             raise ValueError("Debe proporcionarse al menos una semilla para el benchmark")
-        for profile in profiles:
-            for seed in seeds:
+        effective_config = config if config is not None else HospitalConfig()
+        unique_profiles = tuple(dict.fromkeys(profiles))
+        unique_seeds = tuple(dict.fromkeys(seeds))
+        for profile in unique_profiles:
+            for seed in unique_seeds:
                 sc = generate_scenario(
                     profile=profile,
                     seed=seed,
                     config=effective_config,
                 )
                 scenario_list.append((profile, sc))
-        profile_labels = tuple(dict.fromkeys(profiles))
-        seed_labels = tuple(seeds)
+        profile_labels = unique_profiles
+        seed_labels = unique_seeds
 
     policy_tuple = tuple(dict.fromkeys(policies))
     runs: list[BenchmarkRunMetrics] = []
     representative_results: dict[PolicyName, SimulationResult] = {}
+    representative_by_profile: dict[tuple[str, PolicyName], RepresentativeRun] = {}
 
     for profile_label, scenario in scenario_list:
         run_config = config if config is not None else scenario.config
         for policy in policy_tuple:
-            planner = _create_planner(
-                policy,
-                horizon=horizon,
-                depth=depth,
-                adversary_budget=adversary_budget,
-                use_alpha_beta=use_alpha_beta,
-                duration_probs=effective_probs,
-                arrival_prob_severity_3=arrival_prob_severity_3,
-                arrival_prob_severity_2=arrival_prob_severity_2,
-            )
+            planner = create_planner(policy, effective_opts)
             t0 = time.perf_counter()
             sim_result = run_simulation(run_config, scenario.patients, planner)
             elapsed = time.perf_counter() - t0
 
             if policy not in representative_results:
                 representative_results[policy] = sim_result
+            if (profile_label, policy) not in representative_by_profile:
+                representative_by_profile[(profile_label, policy)] = RepresentativeRun(
+                    profile=profile_label,
+                    seed=scenario.seed,
+                    result=sim_result,
+                )
 
             nodes, prunes = _extract_search_metrics(planner)
             or_occ, box_occ, doc_occ = _compute_occupancies(sim_result)
@@ -379,12 +425,12 @@ def run_benchmark(
                     waiting_cost=cb.total_waiting_cost,
                     buffer_cost=cb.total_buffer_cost,
                     closing_cost=cb.total_closing_cost,
-                    mean_wait_g3=sim_result.mean_wait_by_severity[3],
-                    mean_wait_g2=sim_result.mean_wait_by_severity[2],
-                    mean_wait_g1=sim_result.mean_wait_by_severity[1],
-                    max_wait_g3=sim_result.max_wait_by_severity[3],
-                    max_wait_g2=sim_result.max_wait_by_severity[2],
-                    max_wait_g1=sim_result.max_wait_by_severity[1],
+                    mean_wait_severity_3=sim_result.mean_wait_by_severity[3],
+                    mean_wait_severity_2=sim_result.mean_wait_by_severity[2],
+                    mean_wait_severity_1=sim_result.mean_wait_by_severity[1],
+                    max_wait_severity_3=sim_result.max_wait_by_severity[3],
+                    max_wait_severity_2=sim_result.max_wait_by_severity[2],
+                    max_wait_severity_1=sim_result.max_wait_by_severity[1],
                     operating_room_occupancy=or_occ,
                     box_occupancy=box_occ,
                     doctor_occupancy=doc_occ,
@@ -408,6 +454,7 @@ def run_benchmark(
         runs=tuple(runs),
         aggregated=aggregated,
         representative_results=representative_results,
+        representative_by_profile=representative_by_profile,
     )
 
 

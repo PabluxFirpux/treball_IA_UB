@@ -111,8 +111,8 @@ def test_export_benchmark_results_writes_valid_csv_and_json(tmp_path: Path) -> N
         "waiting_cost",
         "buffer_cost",
         "closing_cost",
-        "mean_wait_g3",
-        "max_wait_g3",
+        "mean_wait_severity_3",
+        "max_wait_severity_3",
         "operating_room_occupancy",
         "box_occupancy",
         "doctor_occupancy",
@@ -190,5 +190,43 @@ def test_generate_benchmark_charts_creates_all_expected_pngs(tmp_path: Path) -> 
         data = path.read_bytes()
         assert data.startswith(PNG_SIGNATURE)
         assert len(data) > 1000
+
+
+def test_run_benchmark_preserves_custom_scenario_config_and_deduplicates_inputs(
+    tmp_path: Path,
+) -> None:
+    custom_config = HospitalConfig(
+        operating_rooms=1, boxes=1, doctors=2, shift_ticks=5
+    )
+    from hospital_planner.scenarios import generate_scenario
+
+    custom_sc = generate_scenario(
+        profile="oleada_urgencias", seed=3, config=custom_config
+    )
+    sc_report = run_benchmark(
+        scenarios=(custom_sc,),
+        policies=("greedy",),
+    )
+    assert sc_report.config == custom_config
+
+    dedup_report = run_benchmark(
+        profiles=("normal", "normal", "alta_saturacion"),
+        seeds=(0, 0),
+        policies=("greedy", "astar"),
+        config=custom_config,
+        horizon=2,
+    )
+    # 2 perfiles únicos x 1 semilla única x 2 políticas = 4 ejecuciones
+    assert len(dedup_report.runs) == 4
+    assert len(dedup_report.aggregated) == 4
+
+    charts = generate_benchmark_charts(dedup_report, tmp_path / "multi_profile")
+    assert "normal_cost_comparison" in charts
+    assert "alta_saturacion_cost_comparison" in charts
+    assert "gantt_normal_greedy" in charts
+    assert "gantt_alta_saturacion_astar" in charts
+    for path in charts.values():
+        assert path.exists()
+        assert path.read_bytes().startswith(PNG_SIGNATURE)
 
 

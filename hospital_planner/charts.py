@@ -11,6 +11,7 @@ from pathlib import Path
 
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 import numpy as np
 
@@ -19,7 +20,7 @@ from hospital_planner.benchmark import (
     BenchmarkRunMetrics,
     PolicyName,
 )
-from hospital_planner.models import Severity, SimulationResult
+from hospital_planner.models import ResourceKind, Severity, SimulationResult
 
 POLICY_LABELS: dict[PolicyName, str] = {
     "greedy": "Greedy",
@@ -47,11 +48,14 @@ def _save_figure(fig: Figure, output_path: Path, dpi: int = 150) -> Path:
 
 def _runs_by_policy(
     report: BenchmarkReport,
+    profile: str | None = None,
 ) -> tuple[list[PolicyName], dict[PolicyName, list[BenchmarkRunMetrics]]]:
-    """Agrupa las ejecuciones de un informe por política manteniendo su orden."""
+    """Agrupa las ejecuciones de un informe por política (opcionalmente filtrando perfil)."""
     policies = list(report.policies)
     grouped: dict[PolicyName, list[BenchmarkRunMetrics]] = {p: [] for p in policies}
     for run in report.runs:
+        if profile is not None and run.profile != profile:
+            continue
         if run.policy in grouped:
             grouped[run.policy].append(run)
     return policies, grouped
@@ -67,17 +71,32 @@ def _mean_std_attr(
     return float(np.mean(arr)), float(np.std(arr))
 
 
-def _plot_cost_comparison(report: BenchmarkReport, output_path: Path) -> Path:
+def _profile_suffix(report: BenchmarkReport, profile: str | None) -> str:
+    """Devuelve sufijo descriptivo de perfil para títulos de gráficas."""
+    if profile is not None:
+        return f" — Perfil: {profile}"
+    if len(report.profiles) == 1:
+        return f" — Perfil: {report.profiles[0]}"
+    return f" — Perfiles: {', '.join(report.profiles)}"
+
+
+def _plot_cost_comparison(
+    report: BenchmarkReport,
+    output_path: Path,
+    *,
+    profile: str | None = None,
+) -> Path:
     """Genera la comparativa de coste total desglosado (espera, Buffer y cierre)."""
-    policies, grouped = _runs_by_policy(report)
+    policies, grouped = _runs_by_policy(report, profile=profile)
     labels = [POLICY_LABELS[p] for p in policies]
     x = np.arange(len(policies))
 
     wait_means = np.array([_mean_std_attr(grouped[p], "waiting_cost")[0] for p in policies])
     buf_means = np.array([_mean_std_attr(grouped[p], "buffer_cost")[0] for p in policies])
     close_means = np.array([_mean_std_attr(grouped[p], "closing_cost")[0] for p in policies])
-    total_means = np.array([_mean_std_attr(grouped[p], "total_cost")[0] for p in policies])
-    total_stds = np.array([_mean_std_attr(grouped[p], "total_cost")[1] for p in policies])
+    total_stats = [_mean_std_attr(grouped[p], "total_cost") for p in policies]
+    total_means = np.array([m for m, _ in total_stats])
+    total_stds = np.array([s for _, s in total_stats])
 
     fig = Figure(figsize=(9, 5))
     ax = fig.add_subplot(111)
@@ -111,10 +130,12 @@ def _plot_cost_comparison(report: BenchmarkReport, output_path: Path) -> Path:
         label="Desviación estándar (coste total)",
     )
 
+    max_height = float(np.max(total_means + total_stds)) if len(total_means) else 1.0
+    label_offset = max(1.0, max_height * 0.025)
     for idx, total in enumerate(total_means):
         ax.text(
             idx,
-            total + total_stds[idx] + max(1.0, float(np.max(total_means)) * 0.02),
+            total + total_stds[idx] + label_offset,
             f"{total:.1f}",
             ha="center",
             va="bottom",
@@ -124,16 +145,24 @@ def _plot_cost_comparison(report: BenchmarkReport, output_path: Path) -> Path:
 
     ax.set_xticks(x)
     ax.set_xticklabels(labels)
+    ax.set_ylim(bottom=0.0, top=max(1.0, max_height * 1.22))
     ax.set_ylabel("Coste acumulado")
-    ax.set_title("Comparativa de coste total desglosado por política")
+    ax.set_title(
+        f"Comparativa de coste total desglosado por política{_profile_suffix(report, profile)}"
+    )
     ax.grid(axis="y", linestyle="--", alpha=0.4)
     ax.legend(loc="upper right")
     return _save_figure(fig, output_path)
 
 
-def _plot_wait_by_severity(report: BenchmarkReport, output_path: Path) -> Path:
+def _plot_wait_by_severity(
+    report: BenchmarkReport,
+    output_path: Path,
+    *,
+    profile: str | None = None,
+) -> Path:
     """Genera la comparativa de espera media y máxima por nivel de Gravedad."""
-    policies, grouped = _runs_by_policy(report)
+    policies, grouped = _runs_by_policy(report, profile=profile)
     labels = [POLICY_LABELS[p] for p in policies]
     x = np.arange(len(policies))
     width = 0.25
@@ -143,9 +172,9 @@ def _plot_wait_by_severity(report: BenchmarkReport, output_path: Path) -> Path:
     ax_max = fig.add_subplot(122)
 
     severity_specs: tuple[tuple[Severity, str, str, float], ...] = (
-        (3, "mean_wait_g3", "max_wait_g3", -width),
-        (2, "mean_wait_g2", "max_wait_g2", 0.0),
-        (1, "mean_wait_g1", "max_wait_g1", width),
+        (3, "mean_wait_severity_3", "max_wait_severity_3", -width),
+        (2, "mean_wait_severity_2", "max_wait_severity_2", 0.0),
+        (1, "mean_wait_severity_1", "max_wait_severity_1", width),
     )
 
     for sev, mean_attr, max_attr, offset in severity_specs:
@@ -168,6 +197,7 @@ def _plot_wait_by_severity(report: BenchmarkReport, output_path: Path) -> Path:
 
     ax_mean.set_xticks(x)
     ax_mean.set_xticklabels(labels, rotation=15)
+    ax_mean.set_ylim(bottom=0.0)
     ax_mean.set_ylabel("Espera media (ticks)")
     ax_mean.set_title("Espera media por Gravedad")
     ax_mean.grid(axis="y", linestyle="--", alpha=0.4)
@@ -175,18 +205,26 @@ def _plot_wait_by_severity(report: BenchmarkReport, output_path: Path) -> Path:
 
     ax_max.set_xticks(x)
     ax_max.set_xticklabels(labels, rotation=15)
+    ax_max.set_ylim(bottom=0.0)
     ax_max.set_ylabel("Espera máxima (ticks)")
     ax_max.set_title("Espera máxima por Gravedad")
     ax_max.grid(axis="y", linestyle="--", alpha=0.4)
     ax_max.legend()
 
-    fig.suptitle("Tiempos de espera de Pacientes por nivel de Gravedad")
+    fig.suptitle(
+        f"Tiempos de espera de Pacientes por nivel de Gravedad{_profile_suffix(report, profile)}"
+    )
     return _save_figure(fig, output_path)
 
 
-def _plot_occupancy_comparison(report: BenchmarkReport, output_path: Path) -> Path:
+def _plot_occupancy_comparison(
+    report: BenchmarkReport,
+    output_path: Path,
+    *,
+    profile: str | None = None,
+) -> Path:
     """Genera la comparativa de ocupación media de Quirófanos, Boxes y Doctores."""
-    policies, grouped = _runs_by_policy(report)
+    policies, grouped = _runs_by_policy(report, profile=profile)
     labels = [POLICY_LABELS[p] for p in policies]
     x = np.arange(len(policies))
     width = 0.25
@@ -212,15 +250,22 @@ def _plot_occupancy_comparison(report: BenchmarkReport, output_path: Path) -> Pa
     ax.set_xticklabels(labels)
     ax.set_ylim(0, 105)
     ax.set_ylabel("Ocupación media (%)")
-    ax.set_title("Ocupación media de Quirófanos, Boxes y Doctores por política")
+    ax.set_title(
+        f"Ocupación media de Quirófanos, Boxes y Doctores{_profile_suffix(report, profile)}"
+    )
     ax.grid(axis="y", linestyle="--", alpha=0.4)
     ax.legend()
     return _save_figure(fig, output_path)
 
 
-def _plot_search_efficiency(report: BenchmarkReport, output_path: Path) -> Path:
+def _plot_search_efficiency(
+    report: BenchmarkReport,
+    output_path: Path,
+    *,
+    profile: str | None = None,
+) -> Path:
     """Genera la comparativa de nodos expandidos/evaluados, podas Alfa-Beta y tiempo."""
-    policies, grouped = _runs_by_policy(report)
+    policies, grouped = _runs_by_policy(report, profile=profile)
     labels = [POLICY_LABELS[p] for p in policies]
     x = np.arange(len(policies))
 
@@ -230,12 +275,11 @@ def _plot_search_efficiency(report: BenchmarkReport, output_path: Path) -> Path:
     prunes_means = [
         _mean_std_attr(grouped[p], "alpha_beta_prunes")[0] for p in policies
     ]
-    time_means = [
-        _mean_std_attr(grouped[p], "compute_time_seconds")[0] for p in policies
+    time_stats = [
+        _mean_std_attr(grouped[p], "compute_time_seconds") for p in policies
     ]
-    time_stds = [
-        _mean_std_attr(grouped[p], "compute_time_seconds")[1] for p in policies
-    ]
+    time_means = [m for m, _ in time_stats]
+    time_stds = [s for _, s in time_stats]
 
     fig = Figure(figsize=(11, 5))
     ax_nodes = fig.add_subplot(121)
@@ -258,6 +302,7 @@ def _plot_search_efficiency(report: BenchmarkReport, output_path: Path) -> Path:
     )
     ax_nodes.set_xticks(x)
     ax_nodes.set_xticklabels(labels, rotation=15)
+    ax_nodes.set_ylim(bottom=0.0)
     ax_nodes.set_ylabel("Nodos medios por Jornada")
     ax_nodes.set_title("Eficiencia de búsqueda (UCS vs A* y podas Alfa-Beta)")
     ax_nodes.grid(axis="y", linestyle="--", alpha=0.4)
@@ -273,11 +318,14 @@ def _plot_search_efficiency(report: BenchmarkReport, output_path: Path) -> Path:
     )
     ax_time.set_xticks(x)
     ax_time.set_xticklabels(labels, rotation=15)
+    ax_time.set_ylim(bottom=0.0)
     ax_time.set_ylabel("Tiempo medio de cómputo (s)")
     ax_time.set_title("Tiempo de cómputo por Jornada")
     ax_time.grid(axis="y", linestyle="--", alpha=0.4)
 
-    fig.suptitle("Eficiencia algorítmica y coste computacional")
+    fig.suptitle(
+        f"Eficiencia algorítmica y coste computacional{_profile_suffix(report, profile)}"
+    )
     return _save_figure(fig, output_path)
 
 
@@ -289,20 +337,22 @@ def plot_gantt(
 ) -> Path:
     """Genera un diagrama de Gantt PNG por Quirófano y Box mostrando huecos de Buffer."""
     cfg = result.config
-    rows: list[tuple[str, str, int]] = []
+    rows: list[tuple[str, ResourceKind | None, int]] = []
     for idx in range(cfg.operating_rooms):
         rows.append((f"Quirófano {idx + 1}", "operating_room", idx))
     for idx in range(cfg.boxes):
         rows.append((f"Box {idx + 1}", "box", idx))
 
     if not rows:
-        rows.append(("Sin recursos", "none", 0))
+        rows.append(("Sin recursos", None, 0))
 
-    row_index_map = {
-        (kind, r_idx): y_pos for y_pos, (_, kind, r_idx) in enumerate(rows)
+    row_index_map: dict[tuple[ResourceKind, int], int] = {
+        (kind, r_idx): y_pos
+        for y_pos, (_, kind, r_idx) in enumerate(rows)
+        if kind is not None
     }
 
-    fig_height = max(3.8, 0.7 * len(rows) + 1.8)
+    fig_height = max(4.0, 0.7 * len(rows) + 2.0)
     fig = Figure(figsize=(11, fig_height))
     ax = fig.add_subplot(111)
 
@@ -385,12 +435,14 @@ def plot_gantt(
         Patch(facecolor="#eafaf1", edgecolor="#999999", label="Hueco con Buffer preservado"),
         Patch(facecolor="#fadbd8", edgecolor="#999999", label="Buffer de Quirófano violado"),
         Patch(facecolor="#fdebd0", edgecolor="#999999", label="Buffer de Box violado"),
+        Patch(facecolor="#cccccc", edgecolor="#222222", hatch="///", label="Horas extra (cierre)"),
+        Line2D([0], [0], color="#222222", linestyle="--", linewidth=1.2, label="Fin de Jornada"),
     ]
     ax.legend(
         handles=legend_handles,
         loc="upper center",
-        bbox_to_anchor=(0.5, -0.18),
-        ncol=3,
+        bbox_to_anchor=(0.5, -0.20),
+        ncol=4,
         fontsize=8,
     )
     return _save_figure(fig, Path(output_path))
@@ -400,7 +452,12 @@ def generate_benchmark_charts(
     report: BenchmarkReport,
     output_dir: str | Path,
 ) -> dict[str, Path]:
-    """Genera todas las gráficas PNG comparativas y los diagramas de Gantt."""
+    """Genera todas las gráficas PNG comparativas y los diagramas de Gantt.
+
+    Cuando el informe incluye múltiples perfiles, además de las gráficas
+    globales y los Gantt del perfil principal, genera gráficas comparativas
+    y diagramas de Gantt desglosados por cada perfil.
+    """
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
 
@@ -415,15 +472,55 @@ def generate_benchmark_charts(
         ),
     }
 
+    primary_profile = report.profiles[0] if report.profiles else None
     for policy, sim_result in report.representative_results.items():
         label = POLICY_LABELS.get(policy, policy)
+        rep = (
+            report.representative_by_profile.get((primary_profile, policy))
+            if primary_profile is not None
+            else None
+        )
+        context = (
+            f"Perfil: {rep.profile}, semilla: {rep.seed}"
+            if rep is not None
+            else ""
+        )
+        context_part = f" | {context}" if context else ""
         charts[f"gantt_{policy}"] = plot_gantt(
             sim_result,
             out / f"gantt_{policy}.png",
             title=(
-                f"Diagrama de Gantt — {label} "
+                f"Diagrama de Gantt — {label}{context_part} "
                 f"(Coste total: {sim_result.total_cost:.1f})"
             ),
         )
+
+    if len(report.profiles) > 1:
+        for profile in report.profiles:
+            charts[f"{profile}_cost_comparison"] = _plot_cost_comparison(
+                report, out / f"{profile}_cost_comparison.png", profile=profile
+            )
+            charts[f"{profile}_wait_by_severity"] = _plot_wait_by_severity(
+                report, out / f"{profile}_wait_by_severity.png", profile=profile
+            )
+            charts[f"{profile}_occupancy_comparison"] = _plot_occupancy_comparison(
+                report, out / f"{profile}_occupancy_comparison.png", profile=profile
+            )
+            charts[f"{profile}_search_efficiency"] = _plot_search_efficiency(
+                report, out / f"{profile}_search_efficiency.png", profile=profile
+            )
+            for policy in report.policies:
+                rep = report.representative_by_profile.get((profile, policy))
+                if rep is None:
+                    continue
+                label = POLICY_LABELS.get(policy, policy)
+                charts[f"gantt_{profile}_{policy}"] = plot_gantt(
+                    rep.result,
+                    out / f"gantt_{profile}_{policy}.png",
+                    title=(
+                        f"Diagrama de Gantt — {label} | Perfil: {rep.profile}, "
+                        f"semilla: {rep.seed} (Coste total: {rep.result.total_cost:.1f})"
+                    ),
+                )
 
     return charts

@@ -9,12 +9,13 @@ from pathlib import Path
 from hospital_planner.benchmark import (
     DEFAULT_BENCHMARK_POLICIES,
     BenchmarkReport,
+    PlannerOptions,
+    create_planner,
     export_benchmark_results,
     run_benchmark,
 )
 from hospital_planner.charts import generate_benchmark_charts
-from hospital_planner.expectimax import DurationVariationProbs, ExpectimaxPlanner
-from hospital_planner.minimax import MinimaxPlanner
+from hospital_planner.expectimax import DurationVariationProbs
 from hospital_planner.models import (
     BufferTarget,
     CostWeights,
@@ -23,14 +24,13 @@ from hospital_planner.models import (
     Scenario,
     SimulationResult,
 )
-from hospital_planner.planner import GreedyPlanner, Planner
+from hospital_planner.planner import Planner
 from hospital_planner.scenarios import (
     SCENARIO_PROFILES,
     generate_scenario,
     load_scenario,
     save_scenario,
 )
-from hospital_planner.search import AStarPlanner, UCSPlanner
 from hospital_planner.simulator import run_simulation
 
 
@@ -50,38 +50,31 @@ def build_default_scenario() -> list[Patient]:
     ]
 
 
+def _build_planner_options(args: argparse.Namespace) -> PlannerOptions:
+    """Construye `PlannerOptions` a partir de las flags de la CLI."""
+    probs = (
+        DurationVariationProbs(
+            short=args.duration_probs[0],
+            nominal=args.duration_probs[1],
+            prolonged=args.duration_probs[2],
+        )
+        if args.duration_probs is not None
+        else DurationVariationProbs()
+    )
+    return PlannerOptions(
+        horizon=args.horizon,
+        depth=args.depth,
+        adversary_budget=args.adversary_budget,
+        use_alpha_beta=not args.no_alpha_beta,
+        duration_probs=probs,
+        arrival_prob_severity_3=args.arrival_prob_g3,
+        arrival_prob_severity_2=args.arrival_prob_g2,
+    )
+
+
 def _resolve_planner(args: argparse.Namespace) -> Planner:
     """Devuelve la instancia de planificador correspondiente a los argumentos de CLI."""
-    policy: str = args.policy
-    if policy == "greedy":
-        return GreedyPlanner()
-    if policy == "ucs":
-        return UCSPlanner(horizon=args.horizon)
-    if policy == "astar":
-        return AStarPlanner(horizon=args.horizon)
-    if policy == "expectimax":
-        probs = (
-            DurationVariationProbs(
-                short=args.duration_probs[0],
-                nominal=args.duration_probs[1],
-                prolonged=args.duration_probs[2],
-            )
-            if args.duration_probs is not None
-            else DurationVariationProbs()
-        )
-        return ExpectimaxPlanner(
-            depth=args.depth,
-            duration_probs=probs,
-            arrival_prob_severity_3=args.arrival_prob_g3,
-            arrival_prob_severity_2=args.arrival_prob_g2,
-        )
-    if policy == "minimax":
-        return MinimaxPlanner(
-            depth=args.depth,
-            adversary_budget=args.adversary_budget,
-            use_alpha_beta=not args.no_alpha_beta,
-        )
-    raise ValueError(f"Política desconocida: {policy}")
+    return create_planner(args.policy, _build_planner_options(args))
 
 
 def format_simulation_summary(result: SimulationResult) -> str:
@@ -334,7 +327,7 @@ def format_benchmark_summary(
         lines.append(
             f"  [{agg.profile}] {agg.policy:10s} | "
             f"Coste={agg.total_cost_mean:7.2f} ± {agg.total_cost_std:5.2f} | "
-            f"Espera G3={agg.mean_wait_g3_mean:4.2f} | "
+            f"Espera G3={agg.mean_wait_severity_3_mean:4.2f} | "
             f"Nodos={agg.nodes_expanded_mean:6.1f} | "
             f"Podas α-β={agg.alpha_beta_prunes_mean:5.1f} | "
             f"Tiempo={agg.compute_time_seconds_mean:.4f}s"
@@ -538,16 +531,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.seeds < 1:
             parser.error("--seeds debe ser >= 1")
 
-        duration_probs = (
-            DurationVariationProbs(
-                short=args.duration_probs[0],
-                nominal=args.duration_probs[1],
-                prolonged=args.duration_probs[2],
-            )
-            if args.duration_probs is not None
-            else DurationVariationProbs()
-        )
-
+        planner_options = _build_planner_options(args)
         if args.scenario is not None:
             loaded = load_scenario(args.scenario)
             config = _build_config_from_args(args, base=loaded.config)
@@ -555,13 +539,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 scenarios=(loaded,),
                 policies=args.policies,
                 config=config,
-                horizon=args.horizon,
-                depth=args.depth,
-                adversary_budget=args.adversary_budget,
-                use_alpha_beta=not args.no_alpha_beta,
-                duration_probs=duration_probs,
-                arrival_prob_severity_3=args.arrival_prob_g3,
-                arrival_prob_severity_2=args.arrival_prob_g2,
+                planner_options=planner_options,
             )
         else:
             config = _build_config_from_args(args)
@@ -571,13 +549,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 seeds=seeds,
                 policies=args.policies,
                 config=config,
-                horizon=args.horizon,
-                depth=args.depth,
-                adversary_budget=args.adversary_budget,
-                use_alpha_beta=not args.no_alpha_beta,
-                duration_probs=duration_probs,
-                arrival_prob_severity_3=args.arrival_prob_g3,
-                arrival_prob_severity_2=args.arrival_prob_g2,
+                planner_options=planner_options,
             )
 
         exported = export_benchmark_results(report, args.output_dir)
