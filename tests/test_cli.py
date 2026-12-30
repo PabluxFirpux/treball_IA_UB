@@ -341,3 +341,116 @@ def test_cli_simulate_supports_minimax_with_depth_and_adversary_budget(
     assert "Resumen de simulación" in out
     assert "Política: minimax" in out
     assert "Coste total:" in out
+
+
+def test_cli_benchmark_e2e_generates_csv_json_and_png_charts(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    """`benchmark` ejecuta todas las políticas y genera CSV, JSON y todas las gráficas PNG."""
+    out_dir = tmp_path / "bench_out"
+    policies = ["greedy", "ucs", "astar", "expectimax", "minimax"]
+
+    exit_code = main(
+        [
+            "benchmark",
+            "--profiles",
+            "normal",
+            "--seeds",
+            "2",
+            "--policies",
+            *policies,
+            "--horizon",
+            "2",
+            "--depth",
+            "1",
+            "--operating-rooms",
+            "1",
+            "--boxes",
+            "2",
+            "--doctors",
+            "3",
+            "--ticks",
+            "6",
+            "--output-dir",
+            str(out_dir),
+        ]
+    )
+
+    assert exit_code == 0
+    out = capsys.readouterr().out
+    assert "Resumen de benchmark" in out
+    assert "normal" in out
+
+    assert (out_dir / "runs.csv").exists()
+    assert (out_dir / "summary.csv").exists()
+    assert (out_dir / "benchmark_results.json").exists()
+
+    png_sig = b"\x89PNG\r\n\x1a\n"
+    expected_pngs = [
+        "cost_comparison.png",
+        "wait_by_severity.png",
+        "occupancy_comparison.png",
+        "search_efficiency.png",
+        *(f"gantt_{p}.png" for p in policies),
+    ]
+    for filename in expected_pngs:
+        path = out_dir / filename
+        assert path.exists(), f"Falta imagen esperada: {filename}"
+        assert path.read_bytes().startswith(png_sig)
+
+
+def test_cli_benchmark_supports_custom_scenario_file(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    """`benchmark` acepta un archivo de escenario JSON/CSV mediante `--scenario`."""
+    scenario_path = tmp_path / "custom.json"
+    out_dir = tmp_path / "bench_custom"
+
+    gen_code = main(
+        [
+            "generate",
+            "--profile",
+            "oleada_urgencias",
+            "--seed",
+            "7",
+            "--operating-rooms",
+            "1",
+            "--boxes",
+            "2",
+            "--doctors",
+            "3",
+            "--ticks",
+            "6",
+            "--output",
+            str(scenario_path),
+        ]
+    )
+    assert gen_code == 0
+    capsys.readouterr()
+
+    exit_code = main(
+        [
+            "benchmark",
+            "--scenario",
+            str(scenario_path),
+            "--policies",
+            "greedy",
+            "astar",
+            "--horizon",
+            "2",
+            "--output-dir",
+            str(out_dir),
+        ]
+    )
+
+    assert exit_code == 0
+    out = capsys.readouterr().out
+    assert "Resumen de benchmark" in out
+    assert (out_dir / "runs.csv").exists()
+    assert (out_dir / "summary.csv").exists()
+    assert (out_dir / "benchmark_results.json").exists()
+    assert (out_dir / "cost_comparison.png").exists()
+    assert (out_dir / "gantt_greedy.png").exists()
+    assert (out_dir / "gantt_astar.png").exists()

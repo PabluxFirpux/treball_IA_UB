@@ -1,5 +1,18 @@
 """Paquete principal del Planificador y Simulador de Bloque Quirúrgico y Triaje."""
 
+from hospital_planner.benchmark import (
+    DEFAULT_BENCHMARK_POLICIES,
+    AggregatedPolicyMetrics,
+    BenchmarkReport,
+    BenchmarkRunMetrics,
+    PolicyName,
+    export_benchmark_results,
+    run_benchmark,
+)
+from hospital_planner.charts import (
+    generate_benchmark_charts,
+    plot_gantt,
+)
 from hospital_planner.cost import (
     BufferStepCost,
     buffer_step_cost,
@@ -46,11 +59,15 @@ from hospital_planner.simulator import run_simulation
 __all__ = [
     "AStarPlanner",
     "Action",
+    "AggregatedPolicyMetrics",
     "AssignmentRecord",
+    "BenchmarkReport",
+    "BenchmarkRunMetrics",
     "BufferStepCost",
     "BufferTarget",
     "CostBreakdown",
     "CostWeights",
+    "DEFAULT_BENCHMARK_POLICIES",
     "DurationVariationProbs",
     "ExpectimaxPlanner",
     "GreedyPlanner",
@@ -61,6 +78,7 @@ __all__ = [
     "PathEstimate",
     "Patient",
     "Planner",
+    "PolicyName",
     "ResourceKind",
     "SCENARIO_PROFILES",
     "Scenario",
@@ -71,9 +89,13 @@ __all__ = [
     "UCSPlanner",
     "buffer_step_cost",
     "closing_penalty",
+    "export_benchmark_results",
+    "generate_benchmark_charts",
     "generate_scenario",
     "load_scenario",
     "plan_offline",
+    "plot_gantt",
+    "run_benchmark",
     "run_simulation",
     "save_scenario",
     "waiting_step_cost",

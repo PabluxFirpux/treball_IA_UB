@@ -3,8 +3,16 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 
+from hospital_planner.benchmark import (
+    DEFAULT_BENCHMARK_POLICIES,
+    BenchmarkReport,
+    export_benchmark_results,
+    run_benchmark,
+)
+from hospital_planner.charts import generate_benchmark_charts
 from hospital_planner.expectimax import DurationVariationProbs, ExpectimaxPlanner
 from hospital_planner.minimax import MinimaxPlanner
 from hospital_planner.models import (
@@ -302,6 +310,88 @@ def format_generated_summary(scenario: Scenario, output_path: str) -> str:
     )
 
 
+def format_benchmark_summary(
+    report: BenchmarkReport,
+    exported_files: Mapping[str, Path],
+    chart_files: Mapping[str, Path],
+) -> str:
+    """Formatea un resumen en español de los resultados del benchmark."""
+    lines = [
+        "=== Resumen de benchmark ===",
+        (
+            f"Perfiles: {', '.join(report.profiles)} | "
+            f"Semillas: {len(report.seeds)} | "
+            f"Políticas: {', '.join(report.policies)}"
+        ),
+        (
+            f"Recursos: Quirófanos={report.config.operating_rooms} | "
+            f"Boxes={report.config.boxes} | Doctores={report.config.doctors} | "
+            f"Jornada={report.config.shift_ticks} ticks"
+        ),
+        "Resultados agregados (media ± desv. estándar):",
+    ]
+    for agg in report.aggregated:
+        lines.append(
+            f"  [{agg.profile}] {agg.policy:10s} | "
+            f"Coste={agg.total_cost_mean:7.2f} ± {agg.total_cost_std:5.2f} | "
+            f"Espera G3={agg.mean_wait_g3_mean:4.2f} | "
+            f"Nodos={agg.nodes_expanded_mean:6.1f} | "
+            f"Podas α-β={agg.alpha_beta_prunes_mean:5.1f} | "
+            f"Tiempo={agg.compute_time_seconds_mean:.4f}s"
+        )
+    lines.append(f"Archivos de datos exportados: {len(exported_files)}")
+    lines.append(f"Gráficas PNG generadas: {len(chart_files)}")
+    return "\n".join(lines)
+
+
+def _add_planner_tuning_args(parser: argparse.ArgumentParser) -> None:
+    """Añade las flags compartidas de configuración de planificadores."""
+    parser.add_argument(
+        "--horizon",
+        type=int,
+        default=4,
+        help="Horizonte deslizante en ticks para políticas de búsqueda (por defecto: 4).",
+    )
+    parser.add_argument(
+        "--depth",
+        type=int,
+        default=2,
+        help="Profundidad máxima de búsqueda para Expectimax y Minimax (por defecto: 2).",
+    )
+    parser.add_argument(
+        "--adversary-budget",
+        type=int,
+        default=1,
+        help="Presupuesto máximo de eventos adversos en el horizonte para Minimax (por defecto: 1).",
+    )
+    parser.add_argument(
+        "--no-alpha-beta",
+        action="store_true",
+        default=False,
+        help="Desactiva la poda Alfa-Beta en Minimax (por defecto: activada).",
+    )
+    parser.add_argument(
+        "--duration-probs",
+        type=float,
+        nargs=3,
+        metavar=("CORTA", "NOMINAL", "PROLONGADA"),
+        default=None,
+        help="Probabilidades de duración corta, nominal y prolongada (por defecto: 0.20 0.60 0.20).",
+    )
+    parser.add_argument(
+        "--arrival-prob-g3",
+        type=float,
+        default=0.15,
+        help="Probabilidad por tick de llegada imprevista de Gravedad 3 en Expectimax (por defecto: 0.15).",
+    )
+    parser.add_argument(
+        "--arrival-prob-g2",
+        type=float,
+        default=0.25,
+        help="Probabilidad por tick de llegada imprevista de Gravedad 2 en Expectimax (por defecto: 0.25).",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Construye el parser de argumentos de la CLI."""
     parser = argparse.ArgumentParser(
@@ -322,54 +412,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sim_parser.add_argument(
         "--policy",
-        choices=["greedy", "ucs", "astar", "expectimax", "minimax"],
+        choices=list(DEFAULT_BENCHMARK_POLICIES),
         default="greedy",
         help="Política planificadora a ejecutar (por defecto: greedy).",
     )
-    sim_parser.add_argument(
-        "--horizon",
-        type=int,
-        default=4,
-        help="Horizonte deslizante en ticks para políticas de búsqueda (por defecto: 4).",
-    )
-    sim_parser.add_argument(
-        "--depth",
-        type=int,
-        default=2,
-        help="Profundidad máxima de búsqueda para Expectimax y Minimax (por defecto: 2).",
-    )
-    sim_parser.add_argument(
-        "--adversary-budget",
-        type=int,
-        default=1,
-        help="Presupuesto máximo de eventos adversos en el horizonte para Minimax (por defecto: 1).",
-    )
-    sim_parser.add_argument(
-        "--no-alpha-beta",
-        action="store_true",
-        default=False,
-        help="Desactiva la poda Alfa-Beta en Minimax (por defecto: activada).",
-    )
-    sim_parser.add_argument(
-        "--duration-probs",
-        type=float,
-        nargs=3,
-        metavar=("CORTA", "NOMINAL", "PROLONGADA"),
-        default=None,
-        help="Probabilidades de duración corta, nominal y prolongada (por defecto: 0.20 0.60 0.20).",
-    )
-    sim_parser.add_argument(
-        "--arrival-prob-g3",
-        type=float,
-        default=0.15,
-        help="Probabilidad por tick de llegada imprevista de Gravedad 3 en Expectimax (por defecto: 0.15).",
-    )
-    sim_parser.add_argument(
-        "--arrival-prob-g2",
-        type=float,
-        default=0.25,
-        help="Probabilidad por tick de llegada imprevista de Gravedad 2 en Expectimax (por defecto: 0.25).",
-    )
+    _add_planner_tuning_args(sim_parser)
     _add_hospital_config_args(sim_parser)
 
     gen_parser = subparsers.add_parser(
@@ -401,6 +448,57 @@ def build_parser() -> argparse.ArgumentParser:
         help="Nombre opcional del escenario.",
     )
     _add_hospital_config_args(gen_parser)
+
+    bench_parser = subparsers.add_parser(
+        "benchmark",
+        help="Ejecuta una comparativa multi-política y genera CSV, JSON y gráficas PNG.",
+    )
+    bench_parser.add_argument(
+        "--profiles",
+        nargs="+",
+        choices=list(SCENARIO_PROFILES),
+        default=["normal"],
+        help="Perfiles sintéticos a evaluar (por defecto: normal).",
+    )
+    bench_parser.add_argument(
+        "--scenario",
+        type=str,
+        default=None,
+        help="Ruta a un archivo de escenario (.json o .csv) para evaluar en lugar de perfiles sintéticos.",
+    )
+    bench_parser.add_argument(
+        "--seeds",
+        type=int,
+        default=3,
+        help="Número de semillas consecutivas a evaluar por perfil (por defecto: 3).",
+    )
+    bench_parser.add_argument(
+        "--seed-start",
+        type=int,
+        default=0,
+        help="Semilla inicial para la secuencia de semillas (por defecto: 0).",
+    )
+    bench_parser.add_argument(
+        "--policies",
+        nargs="+",
+        choices=list(DEFAULT_BENCHMARK_POLICIES),
+        default=list(DEFAULT_BENCHMARK_POLICIES),
+        help="Políticas a comparar (por defecto: todas).",
+    )
+    bench_parser.add_argument(
+        "--output-dir",
+        type=str,
+        default="output/benchmark",
+        help="Directorio de salida para CSV, JSON y gráficas PNG (por defecto: output/benchmark).",
+    )
+    bench_parser.add_argument(
+        "--no-charts",
+        action="store_true",
+        default=False,
+        help="Omite la generación de imágenes PNG y exporta solo CSV y JSON.",
+    )
+    _add_planner_tuning_args(bench_parser)
+    _add_hospital_config_args(bench_parser)
 
     return parser
 
@@ -434,6 +532,61 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         saved_path = save_scenario(scenario, args.output)
         print(format_generated_summary(scenario, str(saved_path)))
+        return 0
+
+    if args.command == "benchmark":
+        if args.seeds < 1:
+            parser.error("--seeds debe ser >= 1")
+
+        duration_probs = (
+            DurationVariationProbs(
+                short=args.duration_probs[0],
+                nominal=args.duration_probs[1],
+                prolonged=args.duration_probs[2],
+            )
+            if args.duration_probs is not None
+            else DurationVariationProbs()
+        )
+
+        if args.scenario is not None:
+            loaded = load_scenario(args.scenario)
+            config = _build_config_from_args(args, base=loaded.config)
+            report = run_benchmark(
+                scenarios=(loaded,),
+                policies=args.policies,
+                config=config,
+                horizon=args.horizon,
+                depth=args.depth,
+                adversary_budget=args.adversary_budget,
+                use_alpha_beta=not args.no_alpha_beta,
+                duration_probs=duration_probs,
+                arrival_prob_severity_3=args.arrival_prob_g3,
+                arrival_prob_severity_2=args.arrival_prob_g2,
+            )
+        else:
+            config = _build_config_from_args(args)
+            seeds = tuple(range(args.seed_start, args.seed_start + args.seeds))
+            report = run_benchmark(
+                profiles=args.profiles,
+                seeds=seeds,
+                policies=args.policies,
+                config=config,
+                horizon=args.horizon,
+                depth=args.depth,
+                adversary_budget=args.adversary_budget,
+                use_alpha_beta=not args.no_alpha_beta,
+                duration_probs=duration_probs,
+                arrival_prob_severity_3=args.arrival_prob_g3,
+                arrival_prob_severity_2=args.arrival_prob_g2,
+            )
+
+        exported = export_benchmark_results(report, args.output_dir)
+        charts: dict[str, Path] = (
+            {}
+            if args.no_charts
+            else generate_benchmark_charts(report, args.output_dir)
+        )
+        print(format_benchmark_summary(report, exported, charts))
         return 0
 
     parser.error(f"Subcomando no soportado: {args.command}")
