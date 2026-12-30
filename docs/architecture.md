@@ -1,6 +1,6 @@
 # Arquitectura del Sistema y Diagramas UML
 
-Este documento describe la arquitectura del paquete `hospital_planner`, sus módulos, el modelo de clases y el flujo computacional que integra **Greedy**, **UCS**, **A\***, **Expectimax** y **Minimax con poda Alfa-Beta**. Está redactado para incorporarse directamente en la memoria final del proyecto y mantiene estricta coherencia con [`GLOSSARY.md`](../GLOSSARY.md) y [`docs/adr/0001-triage-and-receding-horizon-model.md`](adr/0001-triage-and-receding-horizon-model.md).
+Este documento describe la arquitectura del paquete `hospital_planner`, sus módulos, el modelo de clases y el flujo computacional que integra **Greedy**, **UCS**, **A\***, **Expectimax** y **Minimax con poda Alfa-Beta**. 
 
 ---
 
@@ -266,11 +266,3 @@ flowchart TD
 | **A\*** | Determinista (`h` admisible FIFO) | Mismo coste óptimo que UCS con menos nodos | Solo por penalización blanda de **Buffer** | Nodos expandidos, tiempo, `h(n)` |
 | **Expectimax** | Estocástico (nodos Chance) | Máxima utilidad esperada (`-E[coste]`) | Emergente ante riesgo esperado de llegadas G2/G3 y retrasos | Nodos evaluados, tiempo |
 | **Minimax (α-β)** | Adversarial acotado (`adversary_budget`) | Máxima utilidad garantizada en el peor caso | Defensiva ante llegada adversa de G3 o prolongación | Nodos evaluados, podas `α-β`, tiempo |
-
----
-
-## 5. Decisiones clave de diseño (referencia ADR-0001)
-
-1. **Estado canónico sin simetrías**: los tiempos restantes de **Quirófanos** y **Boxes** ocupados se almacenan como tuplas ordenadas (`CanonicalState`), colapsando permutaciones equivalentes de **Quirófanos** o **Boxes** idénticos y reduciendo drásticamente el factor de ramificación en **UCS**, **A\***, **Expectimax** y **Minimax**.
-2. **Separación entre conocimiento del planificador y realidad**: `HospitalState` nunca expone `actual_duration`. Si una atención se prolonga más allá de `nominal_duration`, el planificador únicamente observa que el recurso continúa ocupado (`nominal_remaining >= 1`).
-3. **Justificación del modelo simplificado**: tal como recoge [`ADR-0001`](adr/0001-triage-and-receding-horizon-model.md), la eliminación de especialidades quirúrgicas y la sustitución de la OR-Library por el generador sintético parametrizable permiten aislar y demostrar empíricamente el fenómeno central de la asignatura: cómo cada algoritmo de IA gestiona la reserva preventiva de **Buffer** bajo incertidumbre.

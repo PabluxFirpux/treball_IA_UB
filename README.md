@@ -52,14 +52,11 @@ python -m hospital_planner --help
 
 ```text
 treball_IA_UB/
-├── GLOSSARY.md                     # Lenguaje ubicuo del dominio
 ├── README.md                       # Guía de instalación, uso y reproducción
 ├── requirements.txt                # Dependencias reproducibles (numpy, matplotlib, pytest)
 ├── pyproject.toml                  # Configuración de pytest
 ├── docs/
 │   ├── architecture.md             # Arquitectura y diagramas UML en Mermaid
-│   └── adr/
-│       └── 0001-triage-and-receding-horizon-model.md  # Decisión de modelado respecto a la entrega parcial
 ├── hospital_planner/
 │   ├── __init__.py                 # API pública del paquete
 │   ├── __main__.py                 # Punto de entrada para `python -m hospital_planner`
@@ -254,8 +251,6 @@ Valida invariantes físicos (capacidad de **Quirófanos**, **Boxes** y **Doctore
 
 ---
 
-## Documentación de dominio y arquitectura
+## Documentación de arquitectura
 
-- **Glosario del dominio**: [`GLOSSARY.md`](GLOSSARY.md) — definiciones canónicas de **Paciente**, **Hora de llegada**, **Gravedad**, **Quirófano**, **Box**, **Sala de espera**, **Doctor**, **Buffer** y **Jornada**.
 - **Arquitectura y diagramas UML**: [`docs/architecture.md`](docs/architecture.md) — diagrama de clases y diagrama de flujo computacional en Mermaid listos para la memoria PDF.
-- **Decisión de arquitectura (ADR-0001)**: [`docs/adr/0001-triage-and-receding-horizon-model.md`](docs/adr/0001-triage-and-receding-horizon-model.md) — justificación de la adopción del modelo de triaje 1–3 con horizonte deslizante y generador sintético respecto a la propuesta parcial.
